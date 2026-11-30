@@ -181,16 +181,20 @@ def get_mis_indicadores(usuario: str = Query(..., description="Nombre de usuario
     Un cliente sin dashboard llega con cliente_id=null → «Próximamente»."""
     doc = _resolver_usuario(usuario)
     perfil = str(doc.get("perfil", "")).upper()
+    adicionales = [str(p).upper() for p in doc.get("perfiles_adicionales") or []]
     con_dashboard = {
         cfg.get("nit"): cid for cid, cfg in CLIENTES.items() if cfg.get("nit")
     }
-    if perfil in ("ADMIN", "VISUALIZADOR", "ANALISTA", "OPERATIVO"):
+    if perfil in ("ADMIN", "VISUALIZADOR", "ANALISTA", "OPERATIVO") or "VISUALIZADOR" in adicionales:
         # ADMIN siempre ve todo: TODOS los dashboards publicados (sin depender
         # de su asignación clientes_siscore). VISUALIZADOR (2026-11-05) igual:
         # es solo lectura interno y no maneja asignación clientes_siscore.
         # ANALISTA (2026-11-10) mismo tratamiento: ve los indicadores del
         # portal cliente sin asignación. OPERATIVO (2026-11-11) igual: sigue
         # las guías desde la Trazabilidad (citas/novedades) sin asignación.
+        # (2026-11-30) Perfil ADICIONAL VISUALIZADOR: por-USUARIO — p. ej. un
+        # FINANCIERO marcado en GestionUsuarios entra aquí como solo lectura
+        # aunque su perfil principal no esté en la lista de arriba.
         clientes = [
             {
                 "nit": nit or "",

@@ -380,6 +380,29 @@ class NormalizarPerfilesAdicionalesTests(unittest.TestCase):
             baseusuarios._normalizar_perfiles_adicionales("OPERATIVO", ["padrino", "PADRINO", "ADMIN", ""]),
             ["PADRINO"])
 
+    # (2026-11-30) Segundo adicional: VISUALIZADOR (portal «Mis Indicadores»,
+    # por-USUARIO — p. ej. UN FINANCIERO, no todo el perfil).
+
+    def test_financiero_con_visualizador(self):
+        self.assertEqual(
+            baseusuarios._normalizar_perfiles_adicionales("financiero", ["visualizador"]),
+            ["VISUALIZADOR"])
+
+    def test_visualizador_redundante_para_admin_y_principal(self):
+        for principal in ("ADMIN", "VISUALIZADOR"):
+            self.assertEqual(
+                baseusuarios._normalizar_perfiles_adicionales(principal, ["VISUALIZADOR"]), [])
+
+    def test_ambos_adicionales_se_conservan(self):
+        self.assertEqual(
+            baseusuarios._normalizar_perfiles_adicionales("OPERATIVO", ["VISUALIZADOR", "padrino"]),
+            ["VISUALIZADOR", "PADRINO"])
+
+    def test_invalido_entre_validos(self):
+        self.assertEqual(
+            baseusuarios._normalizar_perfiles_adicionales("FINANCIERO", ["VISUALIZADOR", "COORDINADOR", ""]),
+            ["VISUALIZADOR"])
+
 
 class PerfilDeActorAdicionalTests(unittest.TestCase):
     def test_operativo_con_padrino_adicional_resuelve_padrino(self):

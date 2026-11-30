@@ -176,24 +176,38 @@ def modelo_usuario(u) -> dict:
     }
 
 
-# Perfiles que pueden asignarse como ADICIONALES (2026-10-15). Por ahora solo
-# PADRINO: no gobierna ningún portal, solo la vista simplificada de /revision
-# (cookie seguridadPerfil), así que puede sumarse a un perfil principal sin
-# tocar ningún otro módulo.
-PERFILES_ADICIONALES_VALIDOS = {"PADRINO"}
+# Perfiles que pueden asignarse como ADICIONALES (2026-10-15, 2026-11-30).
+#  - PADRINO: no gobierna ningún portal, solo la vista simplificada de
+#    /revision (cookie seguridadPerfil), así que puede sumarse a un perfil
+#    principal sin tocar ningún otro módulo.
+#  - VISUALIZADOR (2026-11-30): solo lectura del portal «Mis Indicadores»
+#    (/indicadores/mis-clientes). Es por-USUARIO: un FINANCIERO marcado con
+#    este adicional ve los dashboards publicados; los demás FINANCIERO no.
+PERFILES_ADICIONALES_VALIDOS = {"PADRINO", "VISUALIZADOR"}
+
+# Un adicional es REDUNDANTE con estos perfiles principales (ya lo traen de
+# por sí o lo superan): PADRINO no aporta a SEGURIDAD/ADMIN/PADRINO;
+# VISUALIZADOR no aporta a ADMIN (ve todo) ni al VISUALIZADOR principal.
+ADICIONALES_REDUNDANTES_CON = {
+    "PADRINO": {"SEGURIDAD", "ADMIN", "PADRINO"},
+    "VISUALIZADOR": {"ADMIN", "VISUALIZADOR"},
+}
 
 
 def _normalizar_perfiles_adicionales(perfil: str, adicionales: Optional[List[str]]) -> list:
     """Sanitiza la lista: mayúsculas, dedupe, solo válidos, y SIN redundancias
-    (un SEGURIDAD/ADMIN/PADRINO principal no necesita el PADRINO adicional:
-    los dos primeros tienen más permisos y el tercero ya es padrino)."""
+    (p. ej. un SEGURIDAD/ADMIN/PADRINO principal no necesita el PADRINO
+    adicional: los dos primeros tienen más permisos y el tercero ya es
+    padrino)."""
     principal = str(perfil or "").upper()
-    if principal in ("SEGURIDAD", "ADMIN", "PADRINO"):
-        return []
     salida = []
     for p in adicionales or []:
         norm = str(p or "").strip().upper()
-        if norm in PERFILES_ADICIONALES_VALIDOS and norm not in salida:
+        if (
+            norm in PERFILES_ADICIONALES_VALIDOS
+            and norm not in salida
+            and principal not in ADICIONALES_REDUNDANTES_CON.get(norm, set())
+        ):
             salida.append(norm)
     return salida
 
@@ -1013,10 +1027,11 @@ class ActualizarPerfilesAdicionalesInput(BaseModel):
 
 @ruta_baseusuarios.patch("/{id}/perfiles-adicionales", response_model=dict)
 async def actualizar_perfiles_adicionales(id: str, data: ActualizarPerfilesAdicionalesInput):
-    """(2026-10-15) Perfiles ADICIONALES del usuario (hoy solo PADRINO): el
-    perfil principal NO cambia — p. ej. un OPERATIVO que además entra al
-    portal de Seguridad en modo Padrino. Si el perfil principal pasa a
-    SEGURIDAD/ADMIN/PADRINO, la lista se colapsa a [] (redundante)."""
+    """(2026-10-15) Perfiles ADICIONALES del usuario (PADRINO; 2026-11-30
+    también VISUALIZADOR): el perfil principal NO cambia — p. ej. un OPERATIVO
+    que además entra al portal de Seguridad en modo Padrino, o un FINANCIERO
+    que además ve los dashboards de «Mis Indicadores». La normalización
+    descarta los adicionales que el perfil principal ya trae de por sí."""
     try:
         oid = ObjectId(id)
     except Exception:
