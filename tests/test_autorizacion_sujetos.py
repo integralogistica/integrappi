@@ -219,6 +219,31 @@ class AutorizacionSujetosTests(unittest.TestCase):
         self.assertEqual(r.json()["estado"], "ya_autorizado")
         self.assertEqual(len(self.correos_enviados), 0)
 
+    def test_autorizado_con_declaracion_faltante_si_envia(self):
+        # (2026-11-30) Aceptó la política vieja SIN la Declaración 8 — SLA:
+        # el link SÍ se reenvía para completar el re-consentimiento (v8).
+        for decl in ("origen_fondos", "sarlaft"):
+            self.aceptaciones.insert_one({
+                "conductor_id": None, "sujeto_cedula": "77777",
+                "canal": "vinculo_correo", "version": 7, "declaracion_id": decl})
+        r = self.client.post("/conductores/autorizacion/solicitar", json={
+            "placa": "X", "cedula": "77.777", "correo": "c@x.com"})
+        self.assertEqual(r.json()["estado"], "enviado", r.text)
+        self.assertTrue(r.json()["completar_declaraciones"])
+        self.assertEqual(len(self.correos_enviados), 1)
+
+    def test_autorizado_completo_no_envia(self):
+        # Todas las exigidas aceptadas → sigue bloqueado (el guard solo cede
+        # cuando FALTAN declaraciones de la política vigente).
+        for decl in ("origen_fondos", "sarlaft", "acuerdo_nivel_servicio"):
+            self.aceptaciones.insert_one({
+                "conductor_id": None, "sujeto_cedula": "88888",
+                "canal": "vinculo_correo", "version": 8, "declaracion_id": decl})
+        r = self.client.post("/conductores/autorizacion/solicitar", json={
+            "placa": "X", "cedula": "88.888", "correo": "d@x.com"})
+        self.assertEqual(r.json()["estado"], "ya_autorizado")
+        self.assertEqual(len(self.correos_enviados), 0)
+
     def test_papel_registra_entradas_con_documento(self):
         with patch("rutas.vehiculos.subir_a_google_storage",
                    return_value="Vehiculos/T1/2026-10-05/autorizacionFisica_44444_t1.pdf"), \

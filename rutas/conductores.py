@@ -1454,6 +1454,51 @@ def _sujeto_ya_autorizado(cedula: str) -> bool:
     return coleccion_aceptaciones.find_one({"sujeto_cedula": cedula}) is not None
 
 
+def _faltan_declaraciones_exigidas(cedula: str) -> bool:
+    """(2026-11-30) La persona YA autorizó pero le FALTAN declaraciones
+    exigidas de la política vigente — el caso de la «Declaración 8 — Acuerdo
+    de Nivel de Servicio» (2026-11-18): quien aceptó la v7 (7 declaraciones)
+    queda marcado «falta» y necesita el link de nuevo para el
+    re-consentimiento completo (v8).
+    Una aceptación SIN declaracion_id = política completa legado (v1) y cubre
+    todas. Sin evidencia NO es este caso (eso lo cubre «sin autorización»)."""
+    politica = _politica_vigente() or {}
+    exigidas = [d["id"] for d in (politica.get("declaraciones") or [])
+                if d.get("id") not in DECLARACIONES_NO_EXIGIDAS]
+    if not exigidas:
+        return False
+    cuenta = coleccion_conductores.find_one(
+        {"cedula": {"$regex": f"^{re.escape(cedula)}$", "$options": "i"}})
+    ids_aceptadas = set()
+    # Dos consultas planas (sujeto + cuenta): la de cuenta cubre las
+    # aceptaciones por /aceptar-politica cuyo sujeto_cedula puede venir vacío.
+    cursores = [coleccion_aceptaciones.find({"sujeto_cedula": cedula})]
+    if cuenta:
+        cursores.append(coleccion_aceptaciones.find({"conductor_id": cuenta["_id"]}))
+    for cursor in cursores:
+        for acep in cursor:
+            declaracion_id = acep.get("declaracion_id")
+            if not declaracion_id:
+                return False  # política completa legado: cubre todas
+            ids_aceptadas.add(declaracion_id)
+    if not ids_aceptadas:
+        return False  # sin evidencia: no es «incompleta», es «sin autorizar»
+    return any(i not in ids_aceptadas for i in exigidas)
+
+
+def _autorizacion_por_completar(cedula: str) -> bool:
+    """Ya autorizó Y le faltan declaraciones exigidas → el link puede
+    reenviarse. Predicado compartido por el envío manual (botón de
+    /revision) y los automáticos (paso a revisión, conductor 2)."""
+    try:
+        return _faltan_declaraciones_exigidas(cedula)
+    except Exception as e:
+        # Best-effort: si la consulta falla, tratarlo como completo para no
+        # re-enviar correos de más.
+        print(f"[autorizacion] Fallo verificando declaraciones de {cedula}: {e}")
+        return False
+
+
 def _token_aut_vigente(doc: dict, ahora: datetime) -> bool:
     expira = doc.get("expira")
     if not expira or not doc.get("token_hash"):
@@ -1603,13 +1648,18 @@ def _solicitar_autorizacion(placa: str, cedula: str, correo: str,
     Idempotente por defecto (envío AUTOMÁTICO): si ya hay link vigente no se
     re-envía. Con `forzar` (botón «Reenviar» manual, 2026-10-16) SÍ invalida
     el link anterior y manda un correo nuevo — un botón que dice reenviar
-    debe reenviar; si la persona ya autorizó, no se envía nada nunca."""
+    debe reenviar. (2026-11-30) «Ya autorizado» ya no bloquea SIEMPRE: si la
+    persona tiene aceptaciones pero le FALTAN declaraciones exigidas de la
+    política vigente (Declaración 8 — SLA), el link se reenvía para el
+    re-consentimiento completo; solo el autorizado COMPLETO queda sin envío."""
     correo = (correo or "").strip()
     if not correo or "@" not in correo:
         raise HTTPException(status_code=400,
                             detail="El correo es obligatorio para enviar la autorización.")
-    if _sujeto_ya_autorizado(cedula):
+    if _sujeto_ya_autorizado(cedula) and not _autorizacion_por_completar(cedula):
         return {"estado": "ya_autorizado"}
+    # ¿Es un envío para COMPLETAR declaraciones (ya tenía aceptaciones)?
+    completar_declaraciones = _sujeto_ya_autorizado(cedula)
     ahora = datetime.utcnow()
     pendiente = coleccion_tokens_aut.find_one({
         "cedula": cedula, "usado_en": None, "expira": {"$gt": ahora}})
@@ -1650,7 +1700,8 @@ def _solicitar_autorizacion(placa: str, cedula: str, correo: str,
                 {"_id": res_insert.inserted_id}, {"$set": {"wa_enviado": True}})
     return {"estado": "enviado", "enviado_en": ahora,
             "expira": ahora + timedelta(hours=EXPIRA_HORAS_AUTORIZACION),
-            "whatsapp": wa_ok}
+            "whatsapp": wa_ok,
+            "completar_declaraciones": completar_declaraciones}
 
 
 class SolicitarAutorizacionInput(BaseModel):
@@ -1697,8 +1748,10 @@ async def reenviar_pendientes_por_placa(data: ReenviarPendientesInput):
     link de autorización — correo Y WhatsApp si la ficha tiene el celular — a
     TODAS las personas del estudio de la placa que siguen sin aceptación.
     Igual que el botón manual por persona: `forzar` invalida el link anterior
-    (si había uno vigente sin usar) y manda uno nuevo; a quien ya autorizó no
-    se le envía nada. Devuelve el detalle por persona para el resumen."""
+    (si había uno vigente sin usar) y manda uno nuevo. (2026-11-30) Quien ya
+    autorizó COMPLETO no recibe nada; a quien le FALTAN declaraciones exigidas
+    de la política vigente (Declaración 8) sí se le reenvía para completar.
+    Devuelve el detalle por persona para el resumen."""
     from Funciones import estudios_automaticos as ea
 
     placa = (data.placa or "").strip().upper()
@@ -1712,7 +1765,7 @@ async def reenviar_pendientes_por_placa(data: ReenviarPendientesInput):
         if sujeto.get("tipo") != "persona":
             continue
         cedula = sujeto["cedula"]
-        if _sujeto_ya_autorizado(cedula):
+        if _sujeto_ya_autorizado(cedula) and not _autorizacion_por_completar(cedula):
             continue
         correo = correos.get(cedula)
         if not correo:
@@ -1901,7 +1954,9 @@ def _disparar_habeas_conductor2(vehiculo: dict, placa: str, correo_fallback: str
     """
     try:
         cedula = _digitos_aut(vehiculo.get("cond2CedulaCiudadania"))
-        if len(cedula) < 4 or _sujeto_ya_autorizado(cedula):
+        if len(cedula) < 4:
+            return
+        if _sujeto_ya_autorizado(cedula) and not _autorizacion_por_completar(cedula):
             return
         correo = str(vehiculo.get("cond2Correo") or "").strip() or (correo_fallback or "").strip()
         celular = str(vehiculo.get("cond2Celular") or "").strip() or (celular_fallback or "").strip()
@@ -1917,7 +1972,10 @@ def enviar_autorizaciones_pendientes(vehiculo: dict, solicitado_por: str = "sist
     """Envío AUTOMÁTICO al pasar el vehículo a revisión (2026-10-05): por cada
     PERSONA del estudio SIN autorización y CON correo en el formulario, un
     link (idempotente — no duplica correos en re-revisiones). Las empresas
-    (NIT) no aplican; la dedup de personas ya la hace sujetos_estudio."""
+    (NIT) no aplican; la dedup de personas ya la hace sujetos_estudio.
+    (2026-11-30) Quien ya autorizó COMPLETO se salta; a quien le FALTAN
+    declaraciones exigidas de la política vigente (Declaración 8) se le
+    reenvía el link para completar el re-consentimiento."""
     from Funciones import estudios_automaticos as ea
 
     correos, celulares = _correos_y_celulares_ficha(vehiculo)
@@ -1928,7 +1986,7 @@ def enviar_autorizaciones_pendientes(vehiculo: dict, solicitado_por: str = "sist
             continue
         cedula = sujeto["cedula"]
         try:
-            if _sujeto_ya_autorizado(cedula):
+            if _sujeto_ya_autorizado(cedula) and not _autorizacion_por_completar(cedula):
                 resumen["ya_autorizado"] += 1
                 continue
             correo = correos.get(cedula)

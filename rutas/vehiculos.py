@@ -5185,16 +5185,21 @@ def obtener_vehiculos_incompletos(id_usuario: Optional[str] = None, bandeja: Opt
 
 
 @ruta_vehiculos.get("/obtener-aprobados-paginados")
-def obtener_aprobados_paginados(search: Optional[str] = None, limit: int = 10):
+def obtener_aprobados_paginados(search: Optional[str] = None, limit: int = 10, page: int = 1):
     filtro = {"estadoIntegra": "aprobado"}
     if search and search.strip():
-        search_regex = {"$regex": search.strip(), "$options": "i"} 
+        search_regex = {"$regex": search.strip(), "$options": "i"}
         filtro["$or"] = [
             {"placa": search_regex},
             {"condCedulaCiudadania": search_regex}
         ]
-    
-    vehiculos_cursor = coleccion_vehiculos.find(filtro).sort("_id", -1).limit(limit)
+
+    # (2026-11-30) Paginación real: el front solo traía la página 1 (el
+    # endpoint no tenía salto) y la bandeja Aprobados no tenía paginación en
+    # la UI. `page` 1-based con skip = (page-1) * limit.
+    page = max(1, int(page or 1))
+    skip = (page - 1) * max(1, limit)
+    vehiculos_cursor = coleccion_vehiculos.find(filtro).sort("_id", -1).skip(skip).limit(limit)
     # Total real de la consulta (sin el limit): el contador de la bandeja
     # Aprobados del front lo muestra junto al título (2026-10-13).
     try:
