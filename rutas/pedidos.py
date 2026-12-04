@@ -312,7 +312,11 @@ async def cargar_masivo(creado_por: str = Form(...), archivo: UploadFile = File(
     # 2) Leer Excel y normalizar
     df_pedidos = pd.read_excel(archivo.file)
     df_pedidos.columns = [c.strip().upper() for c in df_pedidos.columns]
-    df_pedidos = df_pedidos.fillna("").astype(str).applymap(str.strip)
+    # (2026-12-02) Normalización columna a columna: fillna+astype+applymap sobre
+    # el DataFrame COMPLETO duplicaba toda la tabla en RAM hasta 3 veces (una de
+    # las causas del OOM del 1-dic en el plan de 2 GB) y applymap está deprecado.
+    for col in df_pedidos.columns:
+        df_pedidos[col] = df_pedidos[col].fillna("").astype(str).str.strip()
 
     # 3) Columnas obligatorias
     columnas_req = [

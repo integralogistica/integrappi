@@ -2,6 +2,91 @@
 
 Todos los cambios notables del proyecto se documentan en este archivo.
 
+## [2026-12-04] - Fix: 8 tests de fin fallaban por contaminación de sesión en pytest
+
+### 🐛 Problema
+`tests/fin/test_admin.py::TestUsuarios` (5) y `tests/fin/test_permisos_finos.py::TestOverridesPorUsuario` (3) fallaban **solo al correr tras el resto de la suite** (en aislamiento pasaban). Otros módulos de test parchean `bd.bd_cliente` con un `MagicMock` **a nivel de módulo** y esa contaminación persiste en toda la sesión de pytest: al llegar los tests de fin, `_nombre_desde_baseusuarios()` recibía de `find_one()` un mock truthy cuyo `.get("nombre").strip()` era OTRO mock, que se colaba hasta el INSERT/UPDATE de `fin.usuarios` (`sqlite3.ProgrammingError: type 'MagicMock' is not supported`).
+
+### ✨ Solución — defensiva en producción (no en los tests)
+- `rutas/fin_usuarios.py` `_nombre_desde_baseusuarios()`: además de excepciones, filtra respuestas que no sean `dict` → `None` → el llamador usa su fallback (`req.nombre` o el correo).
+- `/fin/usuarios/candidatos`: el loop del cursor salta documentos que no sean `dict` (mismo vector: con el mock envenenado el `for` reventaba fuera del `try`).
+
+### 🔧 Archivos
+- `rutas/fin_usuarios.py` (2 guards de `isinstance`). Suite: **1248 OK, 0 fallos** (antes 1239+8).
+
+⚠️ Deploy **backend** (puede ir junto con el blindaje OOM del 2026-12-02, ambos pendientes). La causa raíz —patches de módulo que sangran entre tests— sigue ahí; si algún día otra ruta lee Mongo en un test de fin, habrá que blindarla igual o migrar esos parches a fixtures.
+
+---
+
+## [2026-12-02] - Blindaje OOM tras la caída del 1-dic (Render, 2 GB)
+
+### 🐛 Contexto — caída del servicio mar 1-dic ~17:21
+El proceso superó el límite de 2 GB y el kernel lo mató (OOM kill: el log se corta sin traceback, en plena descarga de la planilla 1052591). Diagnóstico con métricas de Render: **espiga vertical de ~55% a 100%**, no rampa — pico de concurrencia, no fuga. Coincidieron: arranque del Chromium del bot Siscore (400–700 MB instantáneos) + `/pedidos/cargar-masivo` (pandas duplicando el DataFrame completo) + 3–4 consultas de planillas apiladas esperando el lock hasta 300 s cada una, sobre un baseline ya alto (~1,1 GB).
+
+### ✨ Cupo de consultas para el bot Siscore (429 en vez de cola infinita)
+- `Funciones/bot_siscore.py`: `BotSessionManager` gana un semáforo `SISCORE_BOT_SOLICITUDES_SIMULTANEAS` (default 3 = 1 en ejecución + 2 en cola). Por encima, `consultar()` lanza `BotOcupadoError` inmediatamente.
+- `rutas/siscore_consultas.py`: `/siscore/consultar-planillas-bot` lo traduce a **429** con mensaje humano («El bot de Siscore está ocupado…»). Antes los requests se apilaban en el threadpool esperando el lock del navegador.
+
+### ✨ Instrumentación de memoria (la próxima caída queda explicada en el log)
+- Módulo nuevo `Funciones/mem_info.py` (`mem_info()`: VmRSS/VmPeak de /proc, fallback getrusage); `rutas/banco.py` delega en él su `_mem_info`.
+- El tick de `sync_v3` (`main.py`, cada 30 s) ahora imprime `RSS=… MB, pico=… MB`.
+- `bot_siscore`: RSS al crear sesión y al cerrar recursos; contador de **páginas abiertas** tras cada consulta (detector de fugas de popups: si crece consulta a consulta, hay fuga de pestañas).
+
+### ✨ Cierre forzado de Chromium (red anti-zombis)
+- `_cerrar_recursos` se tragaba las excepciones del `close()`: un fallo dejaba el navegador vivo filtrando cientos de MB (vector de fuga por re-login cada TTL de 15 min). Ahora `_pids_chromium_hijos()`/`_matar_chromium_huerfanos()` (escaneo de /proc, hijos directos) aplican SIGKILL a lo que sobreviva. No-op en Windows.
+
+### 🔧 cargar-masivo sin duplicar el DataFrame
+- `rutas/pedidos.py`: la normalización pasa de `df.fillna("").astype(str).applymap(str.strip)` (3 copias completas del frame en RAM + FutureWarning) a conversión **columna a columna** (`fillna("").astype(str).str.strip()`).
+
+### 🔧 Archivos
+- `Funciones/mem_info.py` (nuevo), `Funciones/bot_siscore.py`, `rutas/banco.py`, `rutas/siscore_consultas.py`, `rutas/pedidos.py`, `main.py`
+- Suite: 1239 OK; 8 fallos **preexistentes** en `tests/fin/` (MagicMock filtrándose al INSERT de `fin.usuarios`, ajenos a este cambio).
+
+⚠️ Deploy **backend**. El 429 del bot es nuevo: el frontend mostrará el mensaje como error de consulta — si algún flujo consulta en ráfaga habrá que reintentar. Los logs ganan `RSS=…` cada 30 s (ruido esperado).
+
+---
+
+
+## [2026-11-30] - Paginación en bandeja Aprobados de /revision + reenvío del link de autorización cuando faltan declaraciones (Declaración 8)
+
+### 🐛 Paginación REAL en `/revision?bandeja=aprobados`
+- **Problema**: la bandeja Aprobados no tenía paginación y solo mostraba los 10 vehículos más recientes. El endpoint `GET /vehiculos/obtener-aprobados-paginados` solo aceptaba `search`+`limit` (sin salto de página) y la paginación de la UI estaba hardcodeada solo para la bandeja «En revisión» (`totalPages = pestanaActiva === "revision" ? … : 1`).
+- **Backend** (`integrappi/rutas/vehiculos.py`): el endpoint acepta `page` (1-based) y aplica `skip = (page-1) * limit`. El `total` que ya devolvía no cambia.
+- **Frontend** (`integrapp-next/src/Paginas/revision/index.tsx`): `fetchAprobados(busquedaConfirmada, currentPage)` — cambia de página re-consultando al servidor (`currentPage` en las deps del efecto de Aprobados); `limit: vehiclesPerPage` (20, antes viajaba 10); `totalPages` de Aprobados calculado con el `total` real del backend; `paginaActual` sin slice local (la página ya viene recortada). El reset a página 1 al cambiar de bandeja/búsqueda ya existía.
+
+### ✨ Reenvío del link de autorización (habeas data) cuando FALTAN declaraciones exigidas
+- **Problema**: quien aceptó la política de 7 declaraciones (anterior al 2026-11-18) queda con la «Declaración 8 — Acuerdo de Nivel de Servicio» en rojo «falta» y NO había forma de enviarle el link de nuevo: la autorización era un evento de una sola vez — `_sujeto_ya_autorizado` bloqueaba siempre (incluso con `forzar:true`) y `TarjetaHabeasData` solo pintaba el bloque de envío cuando la evidencia estaba VACÍA.
+- **Solución**: re-consentimiento **COMPLETO** (no parcial) — la persona acepta las 8 declaraciones de la versión vigente (lo que `/autorizacion/aceptar` ya exige); la evidencia append-only registra las entradas nuevas con `version: 8` y las de la v7 quedan como histórico.
+- **Backend** (`integrappi/rutas/conductores.py`): nuevo helper `_faltan_declaraciones_exigidas(cedula)` (tiene aceptaciones PERO falta alguna exigida de la política vigente; una aceptación sin `declaracion_id` = política completa legado y cubre todas) + predicado `_autorizacion_por_completar` (best-effort: un fallo lo trata como completo para no re-enviar de más). El guard de `_solicitar_autorizacion` cede en ese caso y la respuesta gana `completar_declaraciones: true`. Mismo criterio en `POST /autorizacion/reenviar-pendientes` (por placa), `enviar_autorizaciones_pendientes` (envío automático al pasar a revisión) y `_disparar_habeas_conductor2`. El autorizado COMPLETO sigue sin envío.
+- **Frontend** (`integrapp-next/src/Paginas/revision/componentes/TarjetaHabeasData.tsx`): el bloque de envío/firma en papel se pinta también cuando `faltantesDe(p).length > 0` (botón **«Completar declaraciones»**); chip ámbar «Falta N declaraciones — reenviar link» en vez del verde «Autorización registrada»; el correo se prellena con el de la persona (cuenta/evidencia) si la ficha del vehículo no lo tiene.
+
+### 🔧 Archivos
+- Backend: `rutas/vehiculos.py`, `rutas/conductores.py`, `tests/test_autorizacion_sujetos.py` (+2: `test_autorizado_con_declaracion_faltante_si_envia`, `test_autorizado_completo_no_envia`)
+- Frontend: `Paginas/revision/index.tsx`, `Paginas/revision/componentes/TarjetaHabeasData.tsx`
+
+⚠️ Deploy **backend + frontend JUNTOS** (ambos fixes tocan ambos lados). Los afectados por la Declaración 8 no reciben nada automático hasta la próxima re-revisión de su placa o el botón ✈️ «Reenviar» por placa / «Completar declaraciones» manual.
+
+---
+
+## [2026-11-30] - Segundo perfil adicional VISUALIZADOR (por-USUARIO) + fix toggle de adicionales
+
+### ✨ Un usuario puede tener perfil principal + VISUALIZADOR adicional
+- **Necesidad**: varias personas tienen el perfil FINANCIERO pero solo UNA debía ver también los dashboards de «Mis Indicadores». Se resolvió por-USUARIO con el mecanismo de perfiles adicionales (patrón PADRINO, 2026-10-15), no ampliando el perfil.
+- **Backend** (`integrappi/rutas/baseusuarios.py`): `PERFILES_ADICIONALES_VALIDOS = {PADRINO, VISUALIZADOR}`; nuevo mapa `ADICIONALES_REDUNDANTES_CON` (VISUALIZADOR es redundante para ADMIN y VISUALIZADOR principal; PADRINO lo sigue siendo para SEGURIDAD/ADMIN/PADRINO). `PATCH /{id}/perfiles-adicionales` es la fuente de verdad: nunca persiste un adicional inválido o redundante.
+- **Backend** (`integrappi/rutas/indicadores_cliente.py`): `GET /mis-indicadores` acepta `'VISUALIZADOR' ∈ perfiles_adicionales` del usuario resuelto en `baseusuarios` — entra como solo lectura con TODOS los dashboards publicados, sin asignación `clientes_siscore`.
+- **Frontend GestionUsuarios**: checkbox **«+ Visualizador»** en la tabla y en el formulario de creación (junto al de «+ Padrino»).
+- **Frontend accesos**: guard de `PanelMisClientes` acepta el adicional (cookie `usuarioInfoPedidosCookie`); tarjeta «Indicadores» en `/EleccionFinanciero` SOLO para quien lo tiene; tarjeta «Mis Indicadores» del hub `/indicadores` también para el adicional; paridad del Monitor en `DashboardCliente`.
+- **Frontend históricos** (pedido del mismo día): las tarjetas de solo lectura del hub (`PedidosCompletados`, `Histórico de Pedidos`, `Histórico Otros Costos`) también aparecen con el adicional. `HistoricoPedidosP` recibe al usuario como `perfilEfectivo='VISUALIZADOR'` (solo lectura + export); `PedidosCompletados` no tiene guard de perfil; `HistoricoOtrosCostos` ya permitía FINANCIERO de por sí (conserva su alcance por clientes aprobados).
+- **Fix latente**: los toggles de adicionales en GestionUsuarios enviaban `[]` al desmarcar y **borraban cualquier otro adicional** — ahora preservan la lista completa.
+
+### 🔧 Archivos
+- Backend: `rutas/baseusuarios.py`, `rutas/indicadores_cliente.py`, `tests/test_padrino.py` (+4 tests de normalización)
+- Frontend: `Paginas/GestionUsuariosP`, `Paginas/IndicadoresMisClientes/PanelMisClientes`, `Paginas/EleccionFinancieroP`, `app/indicadores/page.tsx`, `Paginas/IndicadoresClientes/DashboardCliente`, `Paginas/HistoricoPedidosP`
+
+⚠️ Deploy **backend PRIMERO**. El usuario marcado debe cerrar/abrir sesión una vez para que la cookie `usuarioInfoPedidosCookie` traiga el adicional. Los demás FINANCIERO no cambian en nada.
+
+---
+
 ## [2026-11-23] - Auditoría de tarifarios: CONTROL edita /Tarifas y /GestionTarifasRutas + historial de cambios
 
 ### ✨ Perfil CONTROL en ambos tarifarios

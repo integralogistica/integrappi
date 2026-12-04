@@ -1319,3 +1319,14 @@ Cada cubeta de `GET /telemetria/resumen` en `por_dia` y `por_hora` ahora incluye
 ### Nuevo módulo: Apariencia — efectos de temporada (`rutas/apariencia.py`)
 
 El ADMIN configura el efecto visual global de la app (navidad, halloween, fiestas patrias, celebración, san valentín, semana santa) desde `/Apariencia` del hub. Colección **`config_apariencia`** (1 doc: efecto + auditoría). `GET /apariencia` público con cache en memoria 60 s; `PUT` solo ADMIN (patrón `_resolver_usuario`/`_requiere`), valida contra `EFECTOS_VALIDOS` (422) e invalida el cache para efecto inmediato. Tests: `tests/test_apariencia.py` (5). Registrar en `main.py` (hecho). Dep backend PRIMERO que el frontend de la 10.ª tanda.
+
+## Actualizaciones Recientes (2026-11-30)
+
+### Segundo perfil ADICIONAL: VISUALIZADOR (por-USUARIO, portal «Mis Indicadores»)
+
+Necesidad: varias personas tienen perfil FINANCIERO pero solo UNA debía ver los dashboards de «Mis Indicadores». Se resuelve con el mecanismo de `perfiles_adicionales` (patrón PADRINO 2026-10-15) — por-USUARIO, no por-perfil:
+
+- `PERFILES_ADICIONALES_VALIDOS = {"PADRINO", "VISUALIZADOR"}` y nuevo mapa `ADICIONALES_REDUNDANTES_CON` en `rutas/baseusuarios.py`: VISUALIZADOR se descarta para ADMIN y VISUALIZADOR principal; PADRINO sigue descartándose para SEGURIDAD/ADMIN/PADRINO. `_normalizar_perfiles_adicionales` ahora filtra por-adicional (antes colapsaba TODO a [] para esos principales). El `PATCH /{id}/perfiles-adicionales` sigue siendo la fuente de verdad.
+- `GET /indicadores-cliente/mis-indicadores` (`rutas/indicadores_cliente.py`): además del set de perfiles internos, entra quien tenga `'VISUALIZADOR' in perfiles_adicionales` del usuario resuelto en baseusuarios (mismo tratamiento: todos los dashboards publicados, sin `clientes_siscore`). Los demás endpoints del tablero solo gatean CLIENTE (no cambian).
+- Asignación: checkbox «+ Visualizador» en GestionUsuarios (tabla + creación), endpoint PATCH que ya existía. FIX latente incluido en el frontend: el toggle de Padrino enviaba `[]` y borraba cualquier otro adicional — ahora preserva la lista.
+- Tests: `tests/test_padrino.py` +4 (FINANCIERO+visualizador, redundancia ADMIN/VISUALIZADOR, ambos adicionales conservados — el orden es el enviado —, inválidos filtrados). Dep backend PRIMERO; el usuario marcado debe re-loguear para que la cookie `usuarioInfoPedidosCookie` traiga el adicional. Detalle frontend en `integrapp-next/README.md` (2026-11-30).

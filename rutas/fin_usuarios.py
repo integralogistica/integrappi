@@ -38,11 +38,20 @@ def _derivar_username(correo: str, db: Session) -> str:
 def _nombre_desde_baseusuarios(correo: str) -> Optional[str]:
     """El nombre vive en IntegrApp (baseusuarios), no se pide: se lee de ahí.
     Si Mongo no está disponible (tests), devuelve None y el llamador usa su
-    fallback."""
+    fallback.
+
+    (2026-12-04) OJO: además de excepciones se filtran respuestas que NO sean
+    dict — en la suite de pytest otros módulos de test parchean bd_cliente con
+    MagicMock a nivel de módulo y esa contaminación persiste en la sesión: el
+    find_one devolvía un mock truthy cuyo .get().strip() era OTRO mock, y se
+    colaba hasta el INSERT/UPDATE de fin.usuarios (8 tests de fin fallaban
+    solo cuando corrían después de los demás)."""
     try:
         from bd.bd_cliente import bd_cliente
         col = bd_cliente["integra"]["baseusuarios"]
         doc = col.find_one({"correo": {"$regex": f"^{re.escape(correo.strip().lower())}$", "$options": "i"}})
+        if not isinstance(doc, dict):
+            return None
         return (doc.get("nombre") or "").strip() if doc else None
     except Exception:
         return None
@@ -155,6 +164,10 @@ def buscar_candidatos(
     ya_en_modulo = {u.correo.lower() for u in db.query(Usuario).all() if u.correo}
     out = []
     for d in docs:
+        # (2026-12-04) Misma defensiva que _nombre_desde_baseusuarios: si el
+        # "cursor" no trae dicts (mock de tests / respuesta inesperada), se salta.
+        if not isinstance(d, dict):
+            continue
         correo = (d.get("correo") or "").strip().lower()
         if not correo or "@" not in correo:
             continue

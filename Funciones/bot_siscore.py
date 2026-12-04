@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from . import siscore_excel_mapper as mapper
+from .mem_info import mem_info
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,68 @@ def _construir_proxy() -> Optional[Dict[str, str]]:
 # concurrentes. Es de threading (no asyncio) porque el bot se ejecuta vía
 # asyncio.run en un hilo del threadpool (cada llamada crea su propio loop).
 _LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# (2026-12-02) Blindaje OOM — caída del servicio en Render (1-dic 17:21):
+# el proceso superó el límite de 2 GB con el bot + carga masiva concurrentes.
+# Ver detalles del diagnóstico en documentacion/CHANGELOG.md.
+# ---------------------------------------------------------------------------
+
+class BotOcupadoError(RuntimeError):
+    """El bot ya está atendiendo el cupo máximo de consultas simultáneas."""
+
+
+def _pids_chromium_hijos() -> List[int]:
+    """PIDs de procesos Chromium hijos DIRECTOS de este proceso que siguen vivos.
+
+    Solo Linux (Render): escanea /proc. En Windows devuelve [] (no-op).
+    Con que viva el proceso raíz basta: Chromium cuelga el árbol de él.
+    """
+    pids: List[int] = []
+    mio = os.getpid()
+    try:
+        for entrada in os.listdir("/proc"):
+            if not entrada.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entrada}/stat", "rb") as f:
+                    stat = f.read().decode("utf-8", "replace")
+                # comm (campo 2) puede traer espacios/paréntesis: partir tras el último ')'
+                comm = stat[stat.find("(") + 1:stat.rfind(")")]
+                resto = stat[stat.rfind(")") + 2:].split()
+                ppid = int(resto[1])  # campo 4 (PPID); resto[0] es state (campo 3)
+            except Exception:
+                continue
+            if ppid == mio and comm.lower() in (
+                "chrome", "chromium", "headless_shell", "chrome_crashpad_handler",
+            ):
+                pids.append(int(entrada))
+    except FileNotFoundError:
+        pass  # /proc no existe (Windows local)
+    return pids
+
+
+def _matar_chromium_huerfanos(contexto: str = "") -> int:
+    """SIGKILL a los Chromium hijos que sobrevivieron a browser.close().
+
+    _cerrar_recursos se tragaba las excepciones del close(): si fallaba, el
+    navegador quedaba zombi filtrando cientos de MB (vector de fuga hacia el
+    límite del plan). Esto es la red de seguridad. Devuelve cuántos mató.
+    """
+    import signal as _signal
+
+    pids = _pids_chromium_hijos()
+    for pid in pids:
+        try:
+            os.kill(pid, _signal.SIGKILL)
+            logger.warning(
+                f"[BOT] Chromium zombi PID {pid} matado con SIGKILL "
+                f"({contexto or 'cierre de sesión'})"
+            )
+        except Exception as e:
+            logger.warning(f"[BOT] No se pudo matar el Chromium zombi PID {pid}: {e}")
+    return len(pids)
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +603,13 @@ class BotSessionManager:
         self._page = None  # página principal logueada
         self._last_login = 0.0
         self._started = False
+        # (2026-12-02) Cupo de consultas simultáneas: 1 en ejecución + N en
+        # espera (por defecto 2). Más allá, BotOcupadoError → el endpoint
+        # responde 429 en vez de apilar hilos del threadpool esperando el lock
+        # hasta 300 s cada uno (contribuyó al OOM del 1-dic).
+        self._cupo = threading.Semaphore(
+            _cfg_int("SISCORE_BOT_SOLICITUDES_SIMULTANEAS", 3)
+        )
 
     def _ttl(self) -> int:
         return _cfg_int("SISCORE_BOT_SESSION_TTL", 900)  # 15 min por defecto
@@ -599,6 +669,14 @@ class BotSessionManager:
                     pass
                 setattr(self, attr, None)
         self._page = None
+        # (2026-12-02) Red de seguridad anti-fuga: si un close() falló (la
+        # excepción se tragó arriba), el Chromium queda zombi con cientos de MB.
+        # Se mata por PID. Best-effort: fuera de Linux es no-op.
+        try:
+            _matar_chromium_huerfanos("cierre de sesión")
+        except Exception as e:
+            logger.warning(f"[BOT-SESSION] Fallo limpiando Chromium zombis: {e}")
+        logger.info(f"[BOT-SESSION] Recursos cerrados | {mem_info()}")
 
     async def _crear_sesion(self):
         from playwright.async_api import async_playwright
@@ -630,6 +708,7 @@ class BotSessionManager:
         await _login(self._page, usuario, password, download_dir)
         self._last_login = time.monotonic()
         logger.info("[BOT-SESSION] Sesión creada y logueada")
+        logger.info(f"[BOT-SESSION] Memoria tras crear sesión: {mem_info()}")
 
     async def _ensure_session(self):
         if await self._sesion_valida():
@@ -651,6 +730,16 @@ class BotSessionManager:
                         await popup.close()
                     except Exception:
                         pass
+                    # (2026-12-02) Detector de fugas de pestañas: si los popups
+                    # no se cierran bien, este contador crece consulta a consulta.
+                    try:
+                        if self._context is not None:
+                            logger.info(
+                                f"[BOT-SESSION] Páginas abiertas tras consulta: "
+                                f"{len(self._context.pages)}"
+                            )
+                    except Exception:
+                        pass
                 return _format_result(planillas, registros, errores)
             except Exception:
                 # Si falló (sesión muerta, etc.), invalidar para re-loguear la próxima vez
@@ -660,14 +749,26 @@ class BotSessionManager:
     def consultar(self, planillas, lookup_divipolas=None, coleccion_divipolas=None):
         """
         Entry síncrono (llamar desde endpoint `def`). Reusa la sesión si es válida.
+
+        (2026-12-02) Con cupo: si ya hay SISCORE_BOT_SOLICITUDES_SIMULTANEAS
+        consultas admitidas (en ejecución o en cola), lanza BotOcupadoError
+        inmediatamente para que el endpoint devuelva 429 en vez de encolar.
         """
-        if lookup_divipolas is None:
-            lookup_divipolas = (
-                mapper.construir_lookup_divipolas(coleccion_divipolas)
-                if coleccion_divipolas else {}
+        if not self._cupo.acquire(blocking=False):
+            raise BotOcupadoError(
+                "El bot de Siscore está ocupado con otras consultas en curso; "
+                "espere unos segundos e intente de nuevo"
             )
-        timeout = _cfg_int("SISCORE_BOT_REQUEST_TIMEOUT", 300)
-        return self._run(self._consultar_async(planillas, lookup_divipolas), timeout=timeout)
+        try:
+            if lookup_divipolas is None:
+                lookup_divipolas = (
+                    mapper.construir_lookup_divipolas(coleccion_divipolas)
+                    if coleccion_divipolas else {}
+                )
+            timeout = _cfg_int("SISCORE_BOT_REQUEST_TIMEOUT", 300)
+            return self._run(self._consultar_async(planillas, lookup_divipolas), timeout=timeout)
+        finally:
+            self._cupo.release()
 
     async def _cerrar_todo(self):
         await self._cerrar_recursos()

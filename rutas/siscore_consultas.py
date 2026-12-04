@@ -2055,10 +2055,17 @@ def consultar_planillas_bot(request: ConsultaPlanillasRequest):
 
         # Reuso de sesión: mantiene un navegador logueado vivo entre requests
         # (evita bloqueos del TMS por exceso de logins).
-        resultado = bot_siscore.session_manager.consultar(
-            planillas,
-            lookup_divipolas=lookup_divipolas,
-        )
+        try:
+            resultado = bot_siscore.session_manager.consultar(
+                planillas,
+                lookup_divipolas=lookup_divipolas,
+            )
+        except bot_siscore.BotOcupadoError as e:
+            # (2026-12-02) Cupo del bot lleno: 1 consulta en ejecución + cola
+            # corta. Antes los requests se apilaban esperando el lock hasta
+            # 300 s cada uno (contribuyó al OOM del 1-dic); ahora se rechazan
+            # rápido y con mensaje humano.
+            raise HTTPException(status_code=429, detail=str(e))
         resultado["omitidas_ya_tramitadas"] = omitidas_ya_tramitadas
 
         logger.info(

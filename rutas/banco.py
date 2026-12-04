@@ -32,25 +32,12 @@ def _mem_info() -> str:
     Si no está disponible (p.ej. Windows local), cae a resource.getrusage.
     Útil para detectar cuándo el proceso se acerca al límite de RAM del plan
     (512 MB en starter) y muere sin dejar log (OOM kill del kernel).
+
+    (2026-12-02) La implementación vive en Funciones/mem_info.py para reutilizarla
+    desde sync_v3 y el bot de Siscore; este alias conserva las llamadas existentes.
     """
-    try:
-        rss = peak = None
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    rss = int(line.split()[1]) // 1024  # KB -> MB
-                elif line.startswith("VmPeak:"):
-                    peak = int(line.split()[1]) // 1024
-        if rss is not None:
-            return f"RSS={rss} MB" + (f", pico={peak} MB" if peak else "")
-    except Exception:
-        pass
-    try:
-        import resource
-        kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # KB en Linux
-        return f"ru_maxrss={kb // 1024} MB"
-    except Exception:
-        return "memoria n/d"
+    from Funciones.mem_info import mem_info
+    return mem_info()
 
 
 def _extract_header(words):

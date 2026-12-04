@@ -108,8 +108,11 @@ async def _loop_sync_v3():
             hoy   = datetime.now(_tz)
             ahora = hoy.strftime("%H:%M")
 
-            # Log cada tick para debugging (temporal)
-            print(f"[sync_v3] Tick - Hora Bogotá: {ahora}")  # Print para debugging
+            # Log cada tick para debugging (temporal). RSS desde 2026-12-02: la
+            # caída por OOM (1-dic, 17:21) no dejó rastro en logs; con esto la
+            # memoria queda registrada cada 30 s para diagnosticar la próxima.
+            from Funciones.mem_info import mem_info
+            print(f"[sync_v3] Tick - Hora Bogotá: {ahora} | {mem_info()}")
 
             # ── Corte mensual: último día del mes a las 00:00 ────────────────────
             ultimo_dia_mes = calendar.monthrange(hoy.year, hoy.month)[1]
