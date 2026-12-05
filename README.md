@@ -1330,3 +1330,27 @@ Necesidad: varias personas tienen perfil FINANCIERO pero solo UNA debía ver los
 - `GET /indicadores-cliente/mis-indicadores` (`rutas/indicadores_cliente.py`): además del set de perfiles internos, entra quien tenga `'VISUALIZADOR' in perfiles_adicionales` del usuario resuelto en baseusuarios (mismo tratamiento: todos los dashboards publicados, sin `clientes_siscore`). Los demás endpoints del tablero solo gatean CLIENTE (no cambian).
 - Asignación: checkbox «+ Visualizador» en GestionUsuarios (tabla + creación), endpoint PATCH que ya existía. FIX latente incluido en el frontend: el toggle de Padrino enviaba `[]` y borraba cualquier otro adicional — ahora preserva la lista.
 - Tests: `tests/test_padrino.py` +4 (FINANCIERO+visualizador, redundancia ADMIN/VISUALIZADOR, ambos adicionales conservados — el orden es el enviado —, inválidos filtrados). Dep backend PRIMERO; el usuario marcado debe re-loguear para que la cookie `usuarioInfoPedidosCookie` traiga el adicional. Detalle frontend en `integrapp-next/README.md` (2026-11-30).
+
+## Actualizaciones Recientes (2026-12-02)
+
+### Blindaje OOM tras la caída del 1-dic (Render, plan 2 GB)
+
+**Contexto**: el 1-dic ~17:21 el proceso superó el límite de 2 GB y el kernel lo mató (el log se corta sin traceback, en plena descarga de una planilla del bot). Métricas de Render: **espiga vertical 55%→100%**, no rampa → pico de concurrencia, no fuga. Coincidieron el arranque del Chromium del bot Siscore (400–700 MB instantáneos) + `/pedidos/cargar-masivo` (pandas duplicando el DataFrame) + 3–4 consultas de planillas apiladas esperando el lock, sobre un baseline de ~1,1 GB. Sin opción de subir de plan:
+
+- **Cupo de consultas del bot** (`Funciones/bot_siscore.py`): `BotSessionManager` gana un semáforo `SISCORE_BOT_SOLICITUDES_SIMULTANEAS` (default 3 = 1 en ejecución + 2 en cola); por encima, `consultar()` lanza `BotOcupadoError` y `POST /siscore/consultar-planillas-bot` responde **429** con mensaje humano. Antes los requests se apilaban en el threadpool esperando hasta 300 s cada uno.
+- **Instrumentación de memoria**: módulo nuevo `Funciones/mem_info.py` (`mem_info()`: VmRSS/VmPeak de /proc, fallback getrusage; `rutas/banco.py` delega en él su `_mem_info`). El tick de `sync_v3` (cada 30 s) imprime `RSS=… MB, pico=… MB`; el bot loguea RSS al crear/cerrar sesión y un **contador de páginas abiertas** tras cada consulta (detector de fugas de popups: si crece consulta a consulta, hay fuga de pestañas).
+- **Red anti-Chromium-zombi**: `_cerrar_recursos` se tragaba las excepciones del `close()` — un fallo dejaba el navegador vivo filtrando cientos de MB (vector de fuga por re-login cada TTL de 15 min). Ahora `_pids_chromium_hijos()`/`_matar_chromium_huerfanos()` (escaneo de /proc, hijos directos del proceso) aplican SIGKILL a lo que sobreviva. No-op en Windows.
+- **`cargar-masivo` sin duplicar el DataFrame** (`rutas/pedidos.py`): la normalización pasa de `df.fillna("").astype(str).applymap(str.strip)` (3 copias completas del frame en RAM + FutureWarning) a conversión **columna a columna**.
+
+⚠️ Dep SOLO backend. El 429 del bot es nuevo: el frontend lo mostrará como error de consulta — si algún flujo consulta en ráfaga, hay que reintentar. Logs ganan `RSS=…` cada 30 s (ruido esperado).
+
+## Actualizaciones Recientes (2026-12-04)
+
+### Fix: 8 tests de fin fallaban por contaminación de sesión en pytest
+
+`tests/fin/test_admin.py::TestUsuarios` (5) y `tests/fin/test_permisos_finos.py::TestOverridesPorUsuario` (3) fallaban **solo al correr tras el resto de la suite** (en aislamiento pasaban): otros módulos de test parchean `bd.bd_cliente` con un `MagicMock` a nivel de módulo y esa contaminación persiste en la sesión de pytest — al llegar los tests de fin, `_nombre_desde_baseusuarios()` recibía de `find_one()` un mock truthy cuyo `.get("nombre").strip()` era otro mock, colándose hasta el INSERT/UPDATE de `fin.usuarios` (`sqlite3.ProgrammingError: type 'MagicMock' is not supported`).
+
+- `rutas/fin_usuarios.py` `_nombre_desde_baseusuarios()`: además de excepciones, **filtra respuestas que no sean `dict`** → None → el llamador usa su fallback (`req.nombre` o el correo).
+- `/fin/usuarios/candidatos`: el loop del cursor salta documentos que no sean `dict` (mismo vector; con el mock el `for` reventaba fuera del `try`).
+- Suite: **1248 OK, 0 fallos** (antes 1239+8). La causa raíz (patches de módulo que sangran entre tests) sigue viva — si otra ruta lee Mongo en un test de fin, blindarla igual.
+
