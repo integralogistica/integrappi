@@ -2,6 +2,25 @@
 
 Todos los cambios notables del proyecto se documentan en este archivo.
 
+## [2026-12-07] - Financiero: tabla de artículos invisible y plantilla de cargue sin token
+
+### 🐛 Problema 1 — «Nueva requisición» sin campo de Artículos o servicios
+En pantallas donde el formulario excede el `max-height: 88vh` del modal, la tabla de líneas colapsaba a **0 px** (solo quedaba su borde como una línea tenue): `.fin-modalCuerpo` es columna flex con scroll interno y `.fin-tablaWrap` tiene `overflow: auto` — en flexbox eso baja su altura mínima a 0, así que absorbía toda la compresión mientras los grids de campos (overflow visible) conservaban su piso. Mismo bug latente en todos los modales con tabla (Traslados, Viajes, Cajas…).
+
+### ✨ Fix
+`Paginas/FinancieroP/estilos.css`: `.fin-tablaWrap { flex-shrink: 0; }` — la tabla conserva su altura y scrollea el cuerpo del modal.
+
+### 🐛 Problema 2 — «Descargar plantilla» abría un JSON de error
+El enlace hacía `window.open` directo al backend: una navegación de navegador **no envía el header `Authorization: Bearer`** (el token fin vive en localStorage) → `GET /fin/requisiciones/formato-cargue` respondía 401. Era la misma trampa que la capa API ya documentaba para los ZIP («fetch+blob porque el `<a>` no lleva Authorization»); este enlace se le había escapado.
+
+### ✨ Fix
+- `Funciones/ApiPedidos/financiero.ts`: nueva `descargarFormatoCargue()` con el patrón de `descargarZipSoportes` (fetch con Bearer → blob → `<a download>` → revoke).
+- `pestanas/requisiciones/ModalReqForm.tsx`: el enlace llama a esa función (con toast si falla). El endpoint sigue protegido — no se tocó el backend.
+
+⚠️ Deploy **solo frontend** (ambos fixes juntos, sin dependencia del backend).
+
+---
+
 ## [2026-12-04] - Fix: 8 tests de fin fallaban por contaminación de sesión en pytest
 
 ### 🐛 Problema

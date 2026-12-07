@@ -657,7 +657,9 @@ def _calcular_ot_filas(filas: list) -> None:
       ot_pendiente_vencida cuando su cita/promesa ya pasó sin entrega. Las en
       curso CON novedad siguen auto-cumpliendo («Con novedad»).
     - Días de promesa desde las tablas del Excel (tiempos_entrega /
-      tiempos_entrega_st), con fallback NACIONAL 12 / URBANO 8.
+      tiempos_entrega_st), con fallback NACIONAL 12 / URBANO 8 — TODOS los
+      tipos suman en días hábiles (2026-12-07: DEV/MUESTRA pasaron de
+      calendario a hábiles, como CARGA/ST).
     - Cualquier novedad del TMS (≠ 'CITA RECHAZADA POR TIEMPOS DE TRANSITO')
       auto-cumple («Cumple con novedad»); CITA RECHAZADA compara la PROMESA.
     - Con cita se compara la CITA; sin cita la PROMESA; sin promesa evaluable
@@ -742,11 +744,12 @@ def _calcular_ot_filas(filas: list) -> None:
             f_dias = None  # NO APLICA
         elif tipo == "CARGA":
             f_dias = _dias_tabla(tiempos_carga, (municipio, dpto), tiempos_carga["mun"], municipio)
-        else:  # DEVOLUCION / MUESTRA DE CALIDAD → fallback calendario
+        else:  # DEVOLUCION / MUESTRA DE CALIDAD → fallback NACIONAL 12 / URBANO 8
             f_dias = 12 if ruta == "NACIONAL" else 8
 
-        # ── 6. FECHA PROMESA (fórmula BJ: WORKDAY = días hábiles con festivos;
-        #    fallback 12/8 en CALENDARIO) ──
+        # ── 6. FECHA PROMESA (fórmula BJ: WORKDAY = días hábiles con festivos.
+        #    2026-12-07: DEV/MUESTRA también en HÁBILES — antes sumaban 12/8 en
+        #    CALENDARIO como el Excel; diverge del Excel a pedido del área) ──
         inicial = _fecha_servible(f.get("fecha_emision"))
         f_promesa = None
         origen = None
@@ -760,8 +763,8 @@ def _calcular_ot_filas(filas: list) -> None:
                 if f_dias is not None:
                     f_promesa = _sumar_dias_habiles(base, f_dias)
                     origen = "TARIFA"
-            else:  # DEV/MUESTRA: emisión + 12/8 calendario (fórmula BJ)
-                f_promesa = inicial + timedelta(days=f_dias or 0)
+            else:  # DEV/MUESTRA: emisión + 12/8 hábiles (2026-12-07, era calendario)
+                f_promesa = _sumar_dias_habiles(inicial, f_dias or 0)
                 origen = "FALLBACK"
 
         # ── 7. CITA — la MANUAL de /CitasEntrega GANA (2026-11-09: fecha +

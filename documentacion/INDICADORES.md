@@ -210,8 +210,12 @@ con `<DashboardCliente clienteId="<id>" />`.
       `tiempos_entrega_st` (ST: envío directo por destino / recolección por
       origen); estado CON NOVEDAD sin reporte → NO APLICA; DEV/MUESTRA →
       **fallback NACIONAL 12 / URBANO 8**. **Promesa** (BJ): `WORKDAY` ≡
-      `_sumar_dias_habiles` (CARGA con motivo EN ACONDICIONAMIENTO cuenta desde
-      `fecha_carga`); DEV/MUESTRA suman 12/8 en CALENDARIO. ⚠️ Ya NO se usan
+      `_sumar_dias_habiles` para TODOS los tipos (CARGA con motivo EN
+      ACONDICIONAMIENTO cuenta desde `fecha_carga`). **(2026-12-07) DEV/MUESTRA
+      pasaron de calendario a HÁBILES** (12/8 hábiles, como CARGA/ST, a pedido
+      del área — DIVERGE del Excel real, que suma corrido: la conciliación
+      97% ya no cuadra para DEV/MUESTRA y el % OT de esos segmentos cambia
+      retroactivamente). ⚠️ Ya NO se usan
       `tarifas.promesa_entrega_dias` ni `_dias_promesa_destino`.
     - **Cita** (BN): la MANUAL de `/CitasEntrega` (`citas_entrega`, 2026-11-09:
       fecha + franja horaria registrada por el operativo) **GANA**; si no hay,
