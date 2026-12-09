@@ -1354,3 +1354,23 @@ Necesidad: varias personas tienen perfil FINANCIERO pero solo UNA debía ver los
 - `/fin/usuarios/candidatos`: el loop del cursor salta documentos que no sean `dict` (mismo vector; con el mock el `for` reventaba fuera del `try`).
 - Suite: **1248 OK, 0 fallos** (antes 1239+8). La causa raíz (patches de módulo que sangran entre tests) sigue viva — si otra ruta lee Mongo en un test de fin, blindarla igual.
 
+
+## Actualizaciones Recientes (2026-12-09)
+
+### SolicitudVehiculos/HistoricoPedidos — nuevo campo `valor_planeado_medical` (solo FRESENIUS MEDICAL CARE)
+
+**Cálculo**: `valor_planeado_medical = cajas de FMC que lleva el vehículo × VALOR_CAJA_MEDICAL` (default **$15.395**). Las cajas se cuentan de los `registros_detalle` con `Cliente Origen` = FRESENIUS MEDICAL CARE (normalizado, mayúsculas/tildes); en fusiones suma las de cada original embebido en `fusion_info.datos_originales`; sin detalle, usa las `piezas` de la planilla si su cliente origen es FMC. Si el vehículo no lleva cajas de FMC → campo `null`.
+
+**Variable de entorno**: `VALOR_CAJA_MEDICAL` en el `.env` (Render). Cambiarla surte efecto sin re-desplegar el frontend (el front la consulta en `GET /siscore/config-valor-planeado` para calcular filas aún no guardadas).
+
+**⚠️ Congelado al guardar, NO on-the-fly**: el valor se calcula y persiste AL GUARDAR (`guardar-busqueda` — crear/re-consultar/fusionar —, `guardar-solicitud`/`actualizar-solicitud`, `dividir-fusion`, `dividir-consecutivo`, `unir-carros`). Si la tarifa cambia en el futuro, lo ya guardado QUEDA como quedó; los históricos previos a esta fecha no traen el campo y el frontend muestra «—» (a pedido del área, el pasado no se recalcula).
+
+**Frontend**: columna «Vl. Planeado MC» a la derecha de «Diferencia» en las tablas de SolicitudVehiculos (Solicitudes Pendientes y Resultados) e HistoricoPedidos (ordenable, `vl_medical`), campo en el modal «Editar/Ver Planilla» (solo lectura, sección FLETES) y en el modal de detalle del Histórico junto a «Diferencia»; también en los Swal de Aprobar/Devolver. Los movimientos a histórico insertan el documento completo → el campo viaja solo.
+
+Archivos: `rutas/siscore_consultas.py` (helpers `_cajas_cliente_medical`/`_calcular_valor_planeado_medical`, endpoint de config, persistencia en 6 writer), `integrapp-next/src/app/SolicitudVehiculos/page.tsx` (espejo `cajasMedical`, state `valorCajaMedical`), `integrapp-next/src/Paginas/HistoricoPedidosP/index.tsx`. **Deploy backend + frontend JUNTOS.**
+
+### HistóricoPedidos — columna «Vl. Planeado MC» en el Excel; PedidosCompletados — modal de trazabilidad (2026-12-09, 2.ª tanda)
+
+- **Excel del histórico** (`POST /siscore/historico/exportar-excel`, hoja «Historico Pedidos»): nueva columna **«Vl. Planeado MC»** junto a «Diferencia» (formato moneda, verde; vacía en históricos previos al cambio). La hoja «Detalle por Pedido» no cambia.
+- **PedidosCompletados — consecutivo clicable**: al hacer clic sobre el consecutivo del vehículo se abre un modal con **info del vehículo**, **trazabilidad del flujo** (registrado por, solicitó ajuste, ajustó destino, autorizado por + fecha, actualizó pedido Vulcano — con **nombres resueltos** de baseusuarios), **historial de reaperturas** (deduplicado) y **comentarios/observaciones de cada pedido**. El botón **«Reabrir en Pedidos» (solo ADMIN) vive ahora dentro de ese modal** (antes estaba junto al consecutivo en la tabla).
+- Nuevo endpoint: `GET /pedidos/trazabilidad-vehiculo?consecutivo_vehiculo=…` (lee `pedidos_completados` con fallback a `pedidos`; mismo alcance de lectura que el listado). Archivos: `rutas/pedidos.py`, `TablaPedidosCompletados.tsx` + su CSS, `apiPedidos.tsx`. **Deploy backend + frontend JUNTOS.**

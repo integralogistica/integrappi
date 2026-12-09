@@ -1849,6 +1849,147 @@ def reabrir_vehiculo(
         raise
 
 
+# -----------------------------------------------------
+# 🔍 Trazabilidad de un vehículo COMPLETADO (2026-12-09)
+# -----------------------------------------------------
+# La alimenta el modal de PedidosCompletados al hacer clic sobre el consecutivo:
+# info del vehículo, trazabilidad del flujo (quiénes registraron/ajustaron/
+# autorizaron/actualizaron Vulcano, con NOMBRES resueltos contra baseusuarios),
+# historial de reaperturas y los comentarios (observaciones) de cada pedido.
+# El botón «Reabrir en Pedidos» vive dentro de ese modal.
+@ruta_pedidos.get("/trazabilidad-vehiculo")
+def trazabilidad_vehiculo(
+    consecutivo_vehiculo: str = Query(..., description="Consecutivo del vehículo (ej. CELTA-20260924-…-ANTIOQUIA-2)"),
+):
+    cv = consecutivo_vehiculo.strip()
+    if not cv:
+        raise HTTPException(400, "Indica el consecutivo del vehículo")
+
+    # Normalmente llega desde Completados; si ya lo reabrieron (o viene de
+    # Pedidos), se responde igual desde donde esté.
+    docs = list(coleccion_pedidos_completados.find({"consecutivo_vehiculo": cv}))
+    ubicacion = "COMPLETADOS"
+    if not docs:
+        docs = list(coleccion_pedidos.find({"consecutivo_vehiculo": cv}))
+        ubicacion = "PEDIDOS"
+    if not docs:
+        raise HTTPException(404, f"No hay registros para el consecutivo {cv}")
+
+    first = docs[0]
+
+    # Nombres de las personas (no usernames), como el histórico de SV.
+    _CAMPOS_PERSONA = (
+        "creado_por", "usr_solicita_ajuste", "usuario_ajusta_destino",
+        "autorizado_por", "pedido_actualizado_vulcano_por",
+    )
+    usernames = set()
+    for d in docs:
+        for k in _CAMPOS_PERSONA:
+            v = str(d.get(k) or "").strip()
+            if v and v.upper() not in {"SISTEMA", "NA", ""}:
+                usernames.add(v.upper())
+        for r in (d.get("historial_reaperturas") or []):
+            v = str(r.get("usuario") or "").strip()
+            if v:
+                usernames.add(v.upper())
+    mapa_nombres = {}
+    if usernames:
+        for u in coleccion_usuarios.find(
+            {"usuario": {"$in": sorted(usernames)}}, {"usuario": 1, "nombre": 1, "_id": 0}
+        ):
+            mapa_nombres[str(u.get("usuario", "")).upper()] = (u.get("nombre") or "").strip()
+
+    def _nombre(u):
+        # Con el NOMBRE de la persona basta (a pedido del área); si no existe
+        # en baseusuarios se muestra el username tal cual.
+        v = str(u or "").strip()
+        if not v:
+            return None
+        return mapa_nombres.get(v.upper()) or v
+
+    # Historial de reaperturas: cada doc del vehículo lleva su copia (una por
+    # pedido); se aplana y deduplica por (fecha, usuario, motivo, pedido).
+    reaperturas, vistos = [], set()
+    for d in docs:
+        for r in (d.get("historial_reaperturas") or []):
+            clave = (str(r.get("fecha")), str(r.get("usuario")), str(r.get("motivo")), str(r.get("numero_pedido")))
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            reaperturas.append({
+                "fecha": r.get("fecha"),
+                "usuario": r.get("usuario"),
+                "usuario_nombre": _nombre(r.get("usuario")),
+                "motivo": r.get("motivo"),
+                "destino": r.get("destino"),
+                "numero_pedido": r.get("numero_pedido"),
+                "autorizado_por_anterior": r.get("autorizado_por"),
+            })
+    reaperturas.sort(key=lambda r: str(r.get("fecha") or ""), reverse=True)
+
+    def _num(v):
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return {
+        "consecutivo_vehiculo": cv,
+        "ubicacion": ubicacion,  # COMPLETADOS | PEDIDOS
+        "vehiculo": {
+            "tipo_vehiculo": first.get("tipo_vehiculo"),
+            "tipo_vehiculo_sicetac": first.get("tipo_vehiculo_sicetac"),
+            "destino": first.get("destino"),
+            "regional": first.get("regional"),
+            "fecha_creacion": first.get("fecha_creacion"),
+            "estados": sorted({str(d.get("estado") or "") for d in docs}),
+            "total_cajas_vehiculo": first.get("total_cajas_vehiculo"),
+            "total_kilos_vehiculo": first.get("total_kilos_vehiculo"),
+            "total_kilos_vehiculo_sicetac": first.get("total_kilos_vehiculo_sicetac"),
+            "total_flete_solicitado": first.get("total_flete_solicitado"),
+            "total_flete_vehiculo": first.get("total_flete_vehiculo"),
+            "costo_teorico_vehiculo": first.get("costo_teorico_vehiculo"),
+            "diferencia_flete": first.get("diferencia_flete"),
+            "observaciones_ajustes": first.get("Observaciones_ajustes"),
+            "ahorro": first.get("ahorro"),
+            "observacion": first.get("observacion"),
+            # Notas que dejan los actores al fusionar/dividir el vehículo.
+            "observacion_fusion": first.get("observacion_fusion"),
+            "observacion_division": first.get("observacion_division"),
+        },
+        "trazabilidad": {
+            "creado_por": _nombre(first.get("creado_por")),
+            "fecha_creacion": first.get("fecha_creacion"),
+            "usr_solicita_ajuste": _nombre(first.get("usr_solicita_ajuste")),
+            "usuario_ajusta_destino": _nombre(first.get("usuario_ajusta_destino")),
+            "fecha_ajuste_destino": first.get("fecha_ajuste_destino"),
+            "autorizado_por": _nombre(first.get("autorizado_por")),
+            "fecha_autorizacion": first.get("fecha_autorizacion"),
+            "pedido_actualizado_vulcano_por": _nombre(first.get("pedido_actualizado_vulcano_por")),
+            "fecha_pedido_actualizado_vulcano": first.get("fecha_pedido_actualizado_vulcano"),
+        },
+        "historial_reaperturas": reaperturas,
+        "pedidos": [
+            {
+                "numero_pedido": d.get("numero_pedido"),
+                "consecutivo_integrapp": d.get("consecutivo_integrapp"),
+                "nombre_cliente": d.get("nombre_cliente"),
+                "ubicacion_descargue": d.get("ubicacion_descargue"),
+                "destino_real": d.get("destino_real"),
+                "num_kilos": _num(d.get("num_kilos")),
+                "planilla_siscore": d.get("planilla_siscore"),
+                "estado": d.get("estado"),
+                # Comentarios de los actores: la observación original del
+                # pedido y la que deja quien lo autoriza (mismas columnas del
+                # Excel detallado).
+                "observaciones": d.get("observaciones"),
+                "observaciones_aprobador": d.get("observaciones_aprobador"),
+            }
+            for d in docs
+        ],
+    }
+
+
 # Exportar a excel COMPLETADOS por rango fechas
 
 def _filtro_fecha_colombia(fecha_inicial: str, fecha_final: str) -> Dict[str, str]:

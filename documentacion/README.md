@@ -1122,3 +1122,22 @@ El cálculo del % OT dejó de ser una aproximación y ahora **replica el Excel o
 
 #### Branding: todos los headers negro #000 + verde #98C74C
 Unificados al look del portal Mis Indicadores en **~25 archivos**: componentes compartidos (`HeaderSesion`, `HeaderApp`, `HeaderLogo`, `IndicadoresChrome` —solo el header—), headers propios (Pedidos/KABI, PedidosCompletados, AdminSeguridad, indicadores, PanelClientes, PanelMisClientes, revision —tokens teal→verde—, PortalSeguridad, logins, landing). **No tocado**: `/VerificarEstudio` (portal público claro) y el contenido interno navy/naranja de IndicadoresChrome. Detalle por archivo en `integrapp-next/README.md` (2026-10-31).
+
+---
+
+### 9 Diciembre 2026 — `valor_planeado_medical` (FMC) + gráficos uso-app responsive
+
+#### SolicitudVehiculos / HistoricoPedidos — campo `valor_planeado_medical`
+- **Solo cliente FRESENIUS MEDICAL CARE**: cajas de ese cliente que lleva el vehículo × **$15.395** (variable `VALOR_CAJA_MEDICAL` en el .env del backend; `GET /siscore/config-valor-planeado` la expone al front).
+- Cajas = suma de `Piezas` de los `registros_detalle` con ese cliente (fusiones: por cada original); sin detalle, las piezas de la planilla si su cliente origen es FMC. Otros clientes → campo `null`.
+- **Se congela al guardar** (guardar-busqueda/fusión/división/unir, guardar/actualizar-solicitud): si la tarifa cambia, el pasado NO se recalcula (históricos previos muestran «—»).
+- Front: columna «Vl. Planeado MC» a la derecha de «Diferencia» (ambas tablas de SV + tabla y modal de HistóricoPedidos, ordorable `vl_medical`), campo de solo lectura en el modal FLETES y líneas en los Swal de Aprobar/Devolver.
+- Deploy backend + frontend JUNTOS.
+
+#### /indicadores/uso-app — «Actividad por día» y «Usuarios únicos por día» responsive
+- **Causa raíz**: los labels «DD-MM» (`nowrap`) fijaban el min-content de cada columna y la card del grid (`min-width: auto`) no podía encoger → con el rango por defecto de 30 días la card medía más que el viewport y la PÁGINA entera quedaba con scroll horizontal.
+- **Fix** (`UsoAppP/estilos.css`): cortar la cadena min-content (`min-width: 0` en card/barras/columna), columnas `flex: 1 1 14px` (encogen, tope 40px) y con >14 días (clase `UA-barrasDenso` desde el componente) se adelgazan labels a 1 de cada 3. Verificado con harness + Edge headless a 360px y 1280px. Dep SOLO frontend.
+
+#### 9 Diciembre 2026 (2.ª tanda) — Excel histórico con «Vl. Planeado MC» + modal de trazabilidad en PedidosCompletados
+- **Excel /HistoricoPedidos**: columna «Vl. Planeado MC» junto a «Diferencia» (vacía en históricos previos al cambio).
+- **/PedidosCompletados**: el consecutivo del vehículo es clicable → modal con info, trazabilidad del flujo (nombres resueltos), historial de reaperturas y comentarios por pedido; el botón «Reabrir en Pedidos» (ADMIN) vive dentro del modal. Nuevo `GET /pedidos/trazabilidad-vehiculo` (fallback pedidos_completados → pedidos). Dep JUNTOS.

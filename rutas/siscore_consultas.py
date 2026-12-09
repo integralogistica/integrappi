@@ -198,6 +198,63 @@ async def config_municipios_restringidos():
         "pares": PARES_REGIONAL_MUNICIPIO,
     }
 
+
+# ── Valor planeado Medical (2026-12-09) ──────────────────────────────────────
+# Solo para el cliente FRESENIUS MEDICAL CARE: valor_planeado_medical =
+# cajas de ese cliente que lleva el vehículo × VALOR_CAJA_MEDICAL (env, default
+# $15.395). Se calcula y persiste AL GUARDAR (guardar-busqueda/fusión/división),
+# NO on-the-fly: si la tarifa cambia en el futuro, lo ya guardado queda como
+# quedó (los históricos previos a esta fecha simplemente no traen el campo).
+def _valor_caja_medical() -> float:
+    try:
+        return float(os.getenv("VALOR_CAJA_MEDICAL", "15395"))
+    except (TypeError, ValueError):
+        return 15395.0
+
+
+def _cajas_cliente_medical(resultado: dict) -> int:
+    """Cajas (piezas) de FRESENIUS MEDICAL CARE que lleva el vehículo: suma las
+    piezas de los registros_detalle con ese cliente (en fusiones, las de cada
+    original embebido); sin detalle, las piezas de la planilla si su cliente
+    origen es FMC. Robusto a mayúsculas/tildes (usa _normalizar_texto_simple)."""
+    def _piezas(v) -> int:
+        try:
+            return int(float(v or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _de_datos(d: dict) -> int:
+        detalle = d.get("registros_detalle") or []
+        total = sum(
+            _piezas(reg.get("Piezas"))
+            for reg in detalle
+            if _normalizar_texto_simple(reg.get("Cliente Origen")) == "FRESENIUS MEDICAL CARE"
+        )
+        if total > 0:
+            return total
+        if _normalizar_texto_simple(d.get("cliente_origen")) == "FRESENIUS MEDICAL CARE":
+            return _piezas(d.get("piezas"))
+        return 0
+
+    fi = resultado.get("fusion_info") or {}
+    if fi.get("es_fusionada"):
+        return sum(_de_datos(o) for o in (fi.get("datos_originales") or []))
+    return _de_datos(resultado)
+
+
+def _calcular_valor_planeado_medical(resultado: dict):
+    """valor_planeado_medical del resultado, o None si no lleva cajas de FMC."""
+    cajas = _cajas_cliente_medical(resultado)
+    return round(cajas * _valor_caja_medical()) if cajas > 0 else None
+
+
+@router.get("/config-valor-planeado")
+async def config_valor_planeado():
+    """Tarifa por caja de FMC para que el frontend calcule el valor planeado de
+    planillas aún no guardadas (búsquedas nuevas/fusiones). El valor persistido
+    en Mongo es el que manda; cambiar la variable no re-calcula el pasado."""
+    return {"valor_caja_medical": _valor_caja_medical()}
+
 # Índice sobre `consecutivo` en ambas colecciones. La generación de consecutivos
 # consulta por prefijo (regional+fecha) y, tras Importar Vulcano, también consulta
 # el histórico. SIN este índice, al crecer el histórico a miles/millones la consulta
@@ -2184,6 +2241,11 @@ async def guardar_solicitud(request: GuardarSolicitudRequest):
             "tipo_vehiculo": request.tipo_vehiculo,
             "total_solicitado": request.total_solicitado,
             "diferencia": request.total_solicitado - request.tarifa_calculada,
+            # (2026-12-09) Cajas de FMC × tarifa vigente, congelado al guardar.
+            "valor_planeado_medical": _calcular_valor_planeado_medical({
+                "cliente_origen": request.cliente_origen,
+                "piezas": request.piezas,
+            }),
             "tarifa_base": request.tarifa_base,
             "requiere_descargue": request.requiere_descargue,
             "punto_adicional": request.punto_adicional,
@@ -2243,6 +2305,11 @@ async def actualizar_solicitud(request: ActualizarSolicitudRequest):
             "tipo_vehiculo": request.tipo_vehiculo,
             "total_solicitado": request.total_solicitado,
             "diferencia": request.total_solicitado - request.tarifa_calculada,
+            # (2026-12-09) Cajas de FMC × tarifa vigente, congelado al guardar.
+            "valor_planeado_medical": _calcular_valor_planeado_medical({
+                "cliente_origen": request.cliente_origen,
+                "piezas": request.piezas,
+            }),
             "tarifa_base": request.tarifa_base,
             "requiere_descargue": request.requiere_descargue,
             "punto_adicional": request.punto_adicional,
@@ -2704,6 +2771,8 @@ async def guardar_busqueda(request: GuardarBusquedaRequest):
                 "total_solicitado": resultado.get("total_solicitado", 0),
                 "diferencia": resultado.get("total_solicitado", 0) - resultado.get("tarifa_calculada", 0),
                 "flete_cobrado_fmc": resultado.get("flete_cobrado_fmc", 0),
+                # (2026-12-09) Cajas de FMC × tarifa vigente, congelado al guardar.
+                "valor_planeado_medical": _calcular_valor_planeado_medical(resultado),
                 "cantidad_destinos": resultado.get("cantidad_destinos", 0),
                 "municipios_destino_lista": resultado.get("municipios_destino_lista", "-"),
                 "municipios_con_pedidos": resultado.get("municipios_con_pedidos", {}),
@@ -2878,6 +2947,12 @@ async def dividir_fusion(request: DividirFusionRequest):
         for datos in datos_originales:
             planilla_num = datos.get("planilla")
 
+            # (2026-12-09) Valor planeado del original: el que traía congelado
+            # (guardado al fusionar) y, si no existe (fusiones viejas), se calcula.
+            vlm_original = datos.get("valor_planeado_medical")
+            if vlm_original is None:
+                vlm_original = _calcular_valor_planeado_medical(datos)
+
             # Crear documento para insertar
             doc_insertar = {
                 "planilla": planilla_num,
@@ -2909,6 +2984,7 @@ async def dividir_fusion(request: DividirFusionRequest):
                 "consecutivo": datos.get("consecutivo"),
                 "consecutivo_base": datos.get("consecutivo_base"),
                 "flete_cobrado_fmc": datos.get("flete_cobrado_fmc", 0),
+                "valor_planeado_medical": vlm_original,
                 "estado": datos.get("estado", "PREAPROBADO"),
                 "fecha_preaprobado": (datos.get("fecha_preaprobado") or datetime.now())
                     if (datos.get("estado", "PREAPROBADO") == "PREAPROBADO") else datos.get("fecha_preaprobado"),
@@ -2959,6 +3035,7 @@ async def dividir_fusion(request: DividirFusionRequest):
                 "fecha_aprobacion": datos.get("fecha_aprobacion"),
                 "consecutivo": datos.get("consecutivo"),
                 "consecutivo_base": datos.get("consecutivo_base"),
+                "valor_planeado_medical": vlm_original,
                 "guardado": True
             }
             resultados_frontend.append(resultado)
@@ -3109,6 +3186,7 @@ async def dividir_consecutivo(request: DividirConsecutivoRequest):
             "placa", "tipo_veh_sicetac", "cantidad_destinos", "municipios_destino_lista",
             "municipios_con_pedidos", "consecutivo", "consecutivo_base", "numero_consecutivo",
             "flete_cobrado_fmc", "estado", "aprobado_por", "fecha_aprobacion", "registros_detalle",
+            "valor_planeado_medical",
         ]
         datos_original = {k: original.get(k) for k in snapshot_campos if k in original}
 
@@ -3156,6 +3234,9 @@ async def dividir_consecutivo(request: DividirConsecutivoRequest):
                 "total_solicitado": total_solicitado,
                 "diferencia": total_solicitado - tarifa,
                 "flete_cobrado_fmc": original.get("flete_cobrado_fmc", 0),
+                # (2026-12-09) Los carros heredan las piezas/registros de la original:
+                # mismo valor planeado congelado.
+                "valor_planeado_medical": original.get("valor_planeado_medical"),
                 "cantidad_destinos": original.get("cantidad_destinos", 0),
                 "municipios_destino_lista": original.get("municipios_destino_lista", "-"),
                 "municipios_con_pedidos": original.get("municipios_con_pedidos", {}),
@@ -3268,6 +3349,8 @@ async def unir_carros(request: UnirCarrosRequest):
             "total_solicitado": d.get("total_solicitado", 0),
             "diferencia": (d.get("total_solicitado", 0) or 0) - (d.get("tarifa_calculada", 0) or 0),
             "flete_cobrado_fmc": d.get("flete_cobrado_fmc", 0),
+            # (2026-12-09) Se restaura el valor congelado del snapshot de la división.
+            "valor_planeado_medical": d.get("valor_planeado_medical"),
             "cantidad_destinos": d.get("cantidad_destinos", 0),
             "municipios_destino_lista": d.get("municipios_destino_lista", "-"),
             "municipios_con_pedidos": d.get("municipios_con_pedidos", {}),
@@ -5004,7 +5087,7 @@ async def exportar_historico_excel(request: ExportarHistoricoExcelRequest):
 
         columnas = [
             "Consecutivo", "Planilla", "Pedido Vulcano", "Fecha Preaprobado", "Fecha Creación", "Estado",
-            "Total Solicitado", "Diferencia", "Regional", "Placa", "Piezas",
+            "Total Solicitado", "Diferencia", "Vl. Planeado MC", "Regional", "Placa", "Piezas",
             "Peso Real", "Peso SICETAC", "Cant. Pedidos", "Ruta", "Tipo Vehículo",
             "Vehículo SICETAC", "% Uso", "Flete Teórico", "Flete Solicitado",
             "Descargue", "Punto Adic.", "Desvío", "Aforo",
@@ -5028,7 +5111,7 @@ async def exportar_historico_excel(request: ExportarHistoricoExcelRequest):
         anchos = {
             "Consecutivo": 22, "Planilla": 14, "Pedido Vulcano": 16, "Fecha Preaprobado": 20,
             "Fecha Creación": 20,
-            "Estado": 18, "Total Solicitado": 16, "Diferencia": 16, "Regional": 16,
+            "Estado": 18, "Total Solicitado": 16, "Diferencia": 16, "Vl. Planeado MC": 16, "Regional": 16,
             "Placa": 12, "Piezas": 10, "Peso Real": 12, "Peso SICETAC": 14,
             "Cant. Pedidos": 12, "Ruta": 18, "Tipo Vehículo": 14,
             "Vehículo SICETAC": 16, "% Uso": 10, "Flete Teórico": 16, "Flete Solicitado": 16,
@@ -5173,6 +5256,9 @@ async def exportar_historico_excel(request: ExportarHistoricoExcelRequest):
                     estado,
                     total_solicitado,
                     diferencia,
+                    # (2026-12-09) Valor planeado Medical (solo FMC; históricos
+                    # previos al cambio quedan con la celda vacía).
+                    doc.get("valor_planeado_medical"),
                     doc.get("regional", ""),
                     doc.get("placa", ""),
                     doc.get("piezas", 0),
@@ -5245,6 +5331,14 @@ async def exportar_historico_excel(request: ExportarHistoricoExcelRequest):
                         else:
                             cell.font = Font(color="666666", size=10)
                         cell.number_format = '$#,##0;[Red]-$#,##0;$0'
+                        cell.alignment = number_alignment
+
+                    # (2026-12-09) Columna Vl. Planeado MC (solo cliente FMC;
+                    # vacía en históricos previos al cambio).
+                    elif col_name == "Vl. Planeado MC":
+                        if valor is not None:
+                            cell.font = Font(bold=True, color="005f56", size=10)
+                            cell.number_format = '$#,##0'
                         cell.alignment = number_alignment
 
                     # Columnas numéricas
