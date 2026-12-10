@@ -342,17 +342,20 @@ def _huella_estudios_previos(estudios: list) -> str:
     """Huella de los sujetos que YA tienen estudio persistido."""
     if not isinstance(estudios, list):
         return ""
-    claves = []
-    for e in estudios:
-        if not isinstance(e, dict):
-            continue
-        if e.get("tipo") == "vehiculo":
-            claves.append(f"vehiculo:{e.get('placa')}")
-        elif e.get("tipo") == "empresa" and e.get("nit"):
-            claves.append(f"empresa:{e.get('nit')}")
-        elif e.get("cedula"):
-            claves.append(f"persona:{e.get('cedula')}")
-    return "|".join(sorted(claves))
+    return "|".join(sorted(filter(None, (_clave_de_estudio(e) for e in estudios
+                                         if isinstance(e, dict)))))
+
+
+def _clave_de_estudio(e: dict) -> str:
+    """Clave comparable de un estudio persistido — la misma forma que la
+    `clave` de los sujetos (persona:CC | empresa:NIT | vehiculo:PLACA)."""
+    if not isinstance(e, dict):
+        return ""
+    if e.get("tipo") == "vehiculo":
+        return f"vehiculo:{e.get('placa')}"
+    if e.get("tipo") == "empresa":
+        return f"empresa:{e.get('nit')}"
+    return f"persona:{e.get('cedula')}"
 
 
 def _estudio_base(sujeto: dict, estado: str, error: str = None) -> dict:
@@ -499,6 +502,145 @@ async def disparar_estudios(placa: str, re_revision: bool = False,
         _EN_CURSO.discard(placa)
 
 
+# ── CORRIDA DELTA (2026-12-10, pedido del usuario) ──────────────────────────
+# «Volver a consultar» re-consulta TODOS los sujetos con force. Cuando lo único
+# que cambió fue un actor de la ficha (p. ej. reemplazaron al conductor), eso
+# quema consultas de propietario/tenedor/placa que ya están pagadas y vigentes.
+# La corrida delta HEREDA de la corrida vigente los estudios finalizados cuya
+# clave sigue igual (mismo criterio de vigencia que la reutilización entre
+# placas) y solo ejecuta los sujetos nuevos o cambiados. Complementa las dos
+# vías de ahorro que ya existen: reutilización ENTRE placas (2026-09-28) y
+# redisparo INDIVIDUAL (2026-11-18) — esta es DENTRO de la misma placa.
+
+
+def calcular_delta(placa: str, vehiculo: dict = None) -> dict:
+    """
+    Plan de corrida delta: `nuevos` = sujetos que hay que consultar de verdad
+    (sin estudio finalizado vigente en la corrida actual) y `heredados` =
+    estudios finalizados vigentes que se pueden arrastrar tal cual. `vehiculo`
+    opcional para no re-consultar el doc si el llamador ya lo tiene (GET).
+    Devuelve None si la placa no existe.
+    """
+    placa = str(placa or "").strip().upper()
+    if not vehiculo:
+        vehiculo = coleccion_vehiculos.find_one({"placa": placa})
+    if not vehiculo:
+        return None
+    sujetos = sujetos_estudio(vehiculo)
+    limite = datetime.utcnow() - timedelta(days=int(VIGENCIA_MESES * 30.44))
+
+    vigentes: dict = {}
+    for e in vehiculo.get("estudiosSeguridadAuto") or []:
+        if not isinstance(e, dict) or e.get("estado") != "finalizado":
+            continue
+        fecha = e.get("finalizado_en") or e.get("iniciado_en")
+        if not isinstance(fecha, datetime) or fecha < limite:
+            continue  # vencido: hay que re-consultarlo
+        vigentes[_clave_de_estudio(e)] = e
+
+    def _heredable(sujeto: dict, estudio: dict) -> bool:
+        """La clave coincide, pero el CONTENIDO del sujeto también: si la
+        misma cédula ganó/pidió roles (conductor→conductor+propietario) o el
+        estudio del vehículo cambió de propietario, el dato heredado no
+        representaría la ficha actual → se consulta de nuevo."""
+        if sujeto["tipo"] != estudio.get("tipo"):
+            return False
+        if sujeto["tipo"] == "vehiculo":
+            return sujeto.get("cedula_propietario") == estudio.get("cedula_propietario")
+        return sorted(sujeto.get("roles") or []) == sorted(estudio.get("roles") or [])
+
+    heredados, nuevos = [], []
+    for s in sujetos:
+        previo = vigentes.get(s["clave"])
+        if previo and _heredable(s, previo):
+            heredados.append(previo)
+        else:
+            nuevos.append(s)
+    return {"vehiculo": vehiculo, "sujetos": sujetos,
+            "heredados": heredados, "nuevos": nuevos}
+
+
+async def disparar_estudios_delta(placa: str, disparado_por: str = None) -> None:
+    """
+    Corrida delta (ver cabecera de la sección): archiva la corrida anterior
+    como siempre (el historial no cambia) y escribe la nueva con los heredados
+    marcados `reutilizado_delta` + los nuevos en pendiente; SOLO los nuevos se
+    ejecutan (sin force: si el proveedor u OTRA placa ya estudió al sujeto
+    nuevo, la reutilización entre placas puede ahorrar hasta esa consulta).
+    La vigencia de la corrida NO se extiende más allá de lo heredado.
+    """
+    placa = str(placa or "").strip().upper()
+    if not placa or placa in _EN_CURSO:
+        return
+    try:
+        plan = calcular_delta(placa)
+        if not plan or not plan["nuevos"]:
+            return
+        vehiculo, heredados, nuevos = plan["vehiculo"], plan["heredados"], plan["nuevos"]
+        actor = (disparado_por or "").strip() or None
+
+        # Misma bitácora que una corrida normal, declarando el ahorro.
+        try:
+            quienes = ", ".join(
+                f"{s['tipo']} {s.get('cedula') or s.get('nit') or s.get('placa', '')}"
+                for s in nuevos)
+            coleccion_vehiculos.update_one(
+                {"placa": placa},
+                {"$push": {"auditoriaVehiculo": {"$each": [{
+                    "fecha": datetime.utcnow(),
+                    "actor": actor,
+                    "via": "seguridad",
+                    "accion": "estudios_consultados",
+                    "detalle": (f"corrida delta — {len(nuevos)} nuevo(s): {quienes}"
+                                f" · {len(heredados)} heredado(s)")[:300],
+                }], "$slice": -200}}},
+            )
+        except Exception as e:
+            print(f"[estudios-auto] No se pudo auditar la corrida delta de {placa}: {e}")
+
+        _EN_CURSO.add(placa)
+        _archivar_corrida_anterior(placa, vehiculo)
+
+        ahora = datetime.utcnow()
+        vence = _fecha_vencimiento(ahora)
+        # No estirar la vigencia de la corrida por encima de la vida real de
+        # los estudios heredados (el chip de vigencia miente si se extiende).
+        previa_vence = (vehiculo.get("estudiosVigencia") or {}).get("vence")
+        if heredados and isinstance(previa_vence, datetime) and previa_vence < vence:
+            vence = previa_vence
+
+        herencia = []
+        for e in heredados:
+            copia = dict(e)
+            copia["reutilizado_delta"] = True
+            herencia.append(copia)
+
+        if _configurado():
+            nuevos_docs = [_estudio_base(s, "pendiente") for s in nuevos]
+        else:
+            nuevos_docs = []
+            for s in nuevos:
+                e = _estudio_base(s, "error", "configuracion_faltante")
+                e["finalizado_en"] = e["iniciado_en"]
+                nuevos_docs.append(e)
+
+        corrida = herencia + nuevos_docs
+        for e in corrida:
+            e["canal"] = "manual"
+            e["disparado_por"] = actor
+        coleccion_vehiculos.update_one(
+            {"placa": placa},
+            {"$set": {"estudiosSeguridadAuto": corrida,
+                      "estudiosVigencia": {"desde": ahora, "vence": vence}}})
+
+        if _configurado():
+            await _ejecutar_estudios(placa, nuevos)
+    except Exception as e:  # best-effort total: jamás tumba el endpoint
+        print(f"[estudios-auto] Error en la corrida delta de {placa}: {e}")
+    finally:
+        _EN_CURSO.discard(placa)
+
+
 # ── RENOVACIÓN POR VIGENCIA ────────────────────────────────────────────────
 # (2026-10-05, orden del usuario) La renovación AUTOMÁTICA fue ELIMINADA: los
 # estudios se actualizan MANUALMENTE desde el módulo «Estudios por antigüedad»
@@ -520,13 +662,6 @@ async def _ejecutar_estudios(placa: str, sujetos: list) -> None:
     vehiculo = coleccion_vehiculos.find_one(
         {"placa": placa}, {"estudiosSeguridadAuto": 1})
     persistidos = (vehiculo or {}).get("estudiosSeguridadAuto") or []
-
-    def _clave_de_estudio(e: dict) -> str:
-        if e.get("tipo") == "vehiculo":
-            return f"vehiculo:{e.get('placa')}"
-        if e.get("tipo") == "empresa":
-            return f"empresa:{e.get('nit')}"
-        return f"persona:{e.get('cedula')}"
 
     por_clave = {_clave_de_estudio(e): e.get("id")
                  for e in persistidos if isinstance(e, dict)}

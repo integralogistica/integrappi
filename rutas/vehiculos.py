@@ -4628,7 +4628,15 @@ def estudios_seguridad(placa: str):
     doc = coleccion_vehiculos.find_one(
         {"placa": placa},
         {"estudiosSeguridadAuto": 1, "historialEstudios": 1,
-         "documentosEstudioSeguridad": 1, "estudiosVigencia": 1})
+         "documentosEstudioSeguridad": 1, "estudiosVigencia": 1,
+         # Sujetos de la ficha para el resumen delta (2026-12-10): qué
+         # actores cambiaron respecto de la corrida vigente.
+         "condCedulaCiudadania": 1, "cond2CedulaCiudadania": 1,
+         "condFechaExpedicion": 1, "cond2FechaExpedicion": 1,
+         "propDocumento": 1, "propTipoDocumento": 1,
+         "tenedDocumento": 1, "tenedTipoDocumento": 1,
+         "RemolDuenoDocumento": 1, "RemolDuenoTipoDocumento": 1,
+         "placa": 1})
     if not doc:
         raise HTTPException(status_code=404, detail="Vehículo no encontrado.")
     def _con_pdf_url(est):
@@ -4657,6 +4665,18 @@ def estudios_seguridad(placa: str):
                 # Adjuntos previos al 2026-11-19 no traen sello → None ('—').
                 "cargado_por": d.get("cargado_por"),
             })
+    # Resumen delta (2026-12-10): alimenta el botón «Consultar solo lo
+    # nuevo» del front — cuántos sujetos de la ficha NO están en la corrida
+    # vigente (consultar) y cuántos se pueden heredar sin costo.
+    try:
+        from Funciones import estudios_automaticos as _ea
+        plan = _ea.calcular_delta(placa, vehiculo=doc)
+        delta_resumen = {"nuevos": len(plan["nuevos"]),
+                         "heredados": len(plan["heredados"])}
+    except Exception as e:
+        print(f"[estudios] No se pudo calcular el delta de {placa}: {e}")
+        delta_resumen = {"nuevos": 0, "heredados": 0}
+
     return JSONResponse(status_code=status.HTTP_200_OK, content={
         "placa": placa,
         "estudios": _json_seguro([_con_pdf_url(e) for e in
@@ -4664,6 +4684,7 @@ def estudios_seguridad(placa: str):
         "historico": _json_seguro(historico),
         "documentos": _json_seguro(documentos),
         "vigencia": _json_seguro(doc.get("estudiosVigencia")),
+        "delta": delta_resumen,
     })
 
 
@@ -4803,7 +4824,8 @@ async def reintentar_estudio(placa: str, estudio_id: str = Form(...)):
 
 
 @ruta_vehiculos.post("/estudios-seguridad/{placa}/disparar")
-async def disparar_estudios_seguridad(placa: str, usuario: Optional[str] = None):
+async def disparar_estudios_seguridad(placa: str, usuario: Optional[str] = None,
+                                      delta: bool = False):
     """
     Dispara MANUALMENTE los estudios de seguridad automáticos (botón de
     /revision): re-consulta cédulas deduplicadas + placa sin importar la
@@ -4811,10 +4833,37 @@ async def disparar_estudios_seguridad(placa: str, usuario: Optional[str] = None)
     `usuario` (2026-10-21): nombre de quien lo disparó — se sella en cada
     estudio para que el historial muestre quién corrió la consulta (o si
     fue automática por la plataforma).
+    `delta=True` (2026-12-10, botón «Consultar solo lo nuevo»): corrida DELTA
+    — hereda los estudios finalizados vigentes de la corrida actual y solo
+    consulta los sujetos nuevos/cambiados de la ficha (p. ej. el conductor
+    recién reemplazado). Validación SÍNCRONA: el 404/409/422 le llega al
+    usuario antes de gastar nada.
     """
     placa_limpia = placa.strip().upper()
     if not coleccion_vehiculos.find_one({"placa": placa_limpia}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Vehículo no encontrado.")
+
+    if delta:
+        from Funciones import estudios_automaticos as ea
+        plan = ea.calcular_delta(placa_limpia)
+        if not plan["heredados"]:
+            raise HTTPException(
+                status_code=422,
+                detail="No hay estudios finalizados vigentes que heredar en esta "
+                       "placa: use «Volver a consultar» completo.")
+        if not plan["nuevos"]:
+            raise HTTPException(
+                status_code=409,
+                detail="La ficha no cambió: todos los sujetos ya tienen estudio "
+                       "finalizado vigente. Nada que consultar.")
+        import asyncio
+        asyncio.create_task(ea.disparar_estudios_delta(placa_limpia, usuario))
+        return JSONResponse(status_code=status.HTTP_200_OK, content={
+            "message": (f"Corrida delta disparada: {len(plan['nuevos'])} consulta(s) "
+                        f"nueva(s) y {len(plan['heredados'])} estudio(s) heredado(s) "
+                        "sin costo; el avance aparece en unos minutos."),
+        })
+
     # force=True: el botón es "volver a consultar" de verdad (re-consulta
     # real, no la caché por cédula del proveedor). manual=True: el switch de
     # disparo automático NO aplica a una acción explícita del usuario (bug
