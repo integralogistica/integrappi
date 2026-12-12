@@ -13,12 +13,16 @@ que Costo de Operación identifica clientes (NIT en media milla, nombre
 normalizado en las demás colecciones).
 """
 
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File
+from contextvars import ContextVar
+
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from typing import List, Optional
 from datetime import date, datetime, timedelta, timezone
 import logging
 import re
 import unicodedata
+
+from rutas.baseusuarios import obtener_baseusuario_actual
 
 # Reutiliza helpers/pipelines de Costo de Operación (misma BD, mismas reglas):
 # - _filtro_media_milla / _anios_media_milla → filtro y años de pedidos_completados
@@ -58,6 +62,22 @@ router = APIRouter(
     prefix="/indicadores-cliente",
     tags=["Indicadores Cliente"],
 )
+
+
+# ── Identidad desde JWT (2026-12-11, auditoría de seguridad) ──────────────────
+# Mismo patrón de otros_costos: el router exige Bearer del login y el
+# `usuario=` que envíe el frontend se IGNORA (era suplantable). El actor del
+# token (modelo_usuario) trae los campos que el módulo lee del doc crudo:
+# perfil, clientes_siscore, perfiles_adicionales.
+_actor_ic: ContextVar[Optional[dict]] = ContextVar("actor_indicadores_cliente", default=None)
+
+
+async def _actor_desde_token_ic(actual: dict = Depends(obtener_baseusuario_actual)) -> dict:
+    _actor_ic.set(actual)
+    return actual
+
+
+router.dependencies = [Depends(_actor_desde_token_ic)]
 
 # (2026-11-03) Tipos de servicio del Excel real (fórmula BB) — valores que
 # acepta el filtro ?tipo_servicio= de /guias y /guias/filas.
@@ -143,9 +163,15 @@ def _nombres_por_grupo(cliente: dict, grupo: Optional[str]) -> list:
 
 
 def _resolver_usuario(usuario: str) -> dict:
-    """Identidad desde baseusuarios (patrón _resolver_usuario de otros_costos:
-    el backend NO confía en el perfil que envía el frontend).
-    401 si no existe, 403 si está inactivo."""
+    """Identidad del actor. En este router SIEMPRE la del JWT validado por la
+    dependencia (_actor_desde_token_ic → ContextVar); el `usuario=` del
+    frontend se IGNORA (2026-12-11: antes la identidad era declarada por el
+    cliente). El actor del token trae los campos que el módulo lee (perfil,
+    clientes_siscore, perfiles_adicionales). El lookup legacy queda de
+    fallback defensivo."""
+    actor = _actor_ic.get()
+    if actor is not None:
+        return actor
     valor = str(usuario or "").strip().upper()
     doc = col_usuarios.find_one({"usuario": valor})
     if not doc:

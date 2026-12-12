@@ -1,12 +1,32 @@
 # rutas/debug_network.py
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from urllib.parse import urlsplit
 import os
 import requests
+
+from rutas.baseusuarios import _requiere_admin_baseusuarios
 
 ruta_debug_network = APIRouter(
     prefix="/debug",
     tags=["Debug"],
+    # (2026-12-11, auditoría) Estos endpoints filtran configuración de red:
+    # exigen JWT de baseusuarios con perfil ADMIN.
+    dependencies=[Depends(_requiere_admin_baseusuarios)],
 )
+
+
+def _enmascarar_proxy(url: str) -> str | None:
+    """(2026-12-11) Quita usuario:clave@ de una URL de proxy — antes
+    /debug/ip devolvía VULCANO_PROXY_URL COMPLETA, credenciales incluidas."""
+    if not url:
+        return None
+    try:
+        partes = urlsplit(url)
+        if partes.username:
+            return f"{partes.scheme}://***:***@{partes.hostname}:{partes.port}"
+        return url
+    except Exception:
+        return "***"
 
 
 @ruta_debug_network.get("/ip")
@@ -40,14 +60,14 @@ def debug_ip():
 
         return {
             "proxy_configured": bool(proxy),
-            "proxy_url": proxy or None,
+            "proxy_url": _enmascarar_proxy(proxy),
             "out_ip": out_ip,
         }
 
     except requests.exceptions.ProxyError as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Error de proxy al consultar ipify. Proxy={proxy or 'N/A'}. Detalle={str(e)}",
+            detail=f"Error de proxy al consultar ipify. Detalle={str(e)}",
         )
     except requests.exceptions.RequestException as e:
         raise HTTPException(
@@ -60,6 +80,9 @@ def debug_ip():
 def debug_env():
     """
     Confirma si variables de entorno clave están seteadas (sin exponer secretos).
+    (2026-12-11) Ya NO devuelve value_preview: los 4 primeros + 4 últimos
+    caracteres de valores cortos (usuario, idname) los revelaban COMPLETOS.
+    Solo set + longitud.
     """
     keys = [
         "HTTP_PROXY",
@@ -79,10 +102,6 @@ def debug_env():
     out = {}
     for k in keys:
         v = os.getenv(k)
-        if v is None:
-            out[k] = {"set": False, "value_preview": None}
-        else:
-            preview = v[:4] + "..." + v[-4:] if len(v) > 10 else v
-            out[k] = {"set": True, "value_preview": preview}
+        out[k] = {"set": v is not None, "longitud": len(v)} if v is not None else {"set": False}
 
     return out

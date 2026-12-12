@@ -26,9 +26,9 @@ proyecto: cambios 100 % aditivos).
   este mismo repo). Las docs generales del proyecto (SEGURIDAD, INDICADORES,
   EN_RUTA, README, CHANGELOG…) viven en `documentacion/` de este repo.
 
-> El perfil **FINANCIERO de IntegrApp no se tocó**: sigue aterrizando en
-> Otros Costos tras el login. El acceso al módulo financiero lo controla él
-> mismo, por correo (ver §2).
+> El perfil **FINANCIERO de IntegrApp** aterriza tras el login en el hub
+> `/Modulos` con el **menú restringido** a sus módulos (2026-12-11, ver §2).
+> El acceso al módulo financiero lo controla él mismo, por correo.
 
 ---
 
@@ -103,11 +103,24 @@ administracion, proveedores` (Compras y Contabilidad ven `proveedores`).
 
 ### Perfil FINANCIERO de IntegrApp
 
-Tras el login no cae directo en Otros Costos: **elige** en `/EleccionFinanciero`
-entre Otros Costos y el Módulo Financiero. Además, `/Modulos` (la Torre de
-Control) está **blindado**: los perfiles micro-portal (FINANCIERO,
-VISUALIZADOR, CLIENTE, CLIENTE_ESTUDIOS, PADRINO, Seguridad) que entren por
-URL se redirigen a su hogar — solo los perfiles multi-módulo ven el menú.
+**(2026-12-11)** Tras el login aterriza en la **Torre de Control
+(`/Modulos`)** como los perfiles multi-módulo, pero con el **menú
+restringido**: solo los grupos OTROS COSTOS y FINANZAS (más INDICADORES si
+tiene el perfil adicional VISUALIZADOR) y sin ítems directos externos —
+`construirMenu()` en `menuModulos.ts`. También ve la pestaña lanzadora de
+módulos en el resto de páginas. El login le sigue seteando
+`clientePedidosCookie=MEDICAL_CARE` (la necesita para navegar de Otros Costos
+a Estado de Vehículos). `/EleccionFinanciero` quedó **sin uso**: redirige
+siempre al hub (conservada por rollback).
+
+Los demás perfiles micro-portal (VISUALIZADOR, CLIENTE, CLIENTE_ESTUDIOS,
+PADRINO, Seguridad) siguen **blindados**: si entran a `/Modulos` por URL se
+redirigen a su hogar.
+
+⚠️ Darle admin (o cualquier rol) en `fin.usuarios` **no cambia el
+aterrizaje**: el routing lo gobierna el perfil de `baseusuarios`; el rol fin
+solo decide las secciones dentro de `/Financiero/*` (el backend revalida en
+cada request).
 
 ### Notificaciones WhatsApp de Otros Costos
 
@@ -193,7 +206,8 @@ Indicadores / Cargar), Pagos urgentes (bandeja día/semana + pestaña interna
 **Cotizaciones y anticipos**), Servicios públicos (tabla/**calendario** con
 KPIs y contratos), Cajas menores (circuito FORM-FIN-007 con KPIs del
 pipeline), Administración (solo admin).
-Más `/EleccionFinanciero` (elección de destino del perfil FINANCIERO).
+Más `/EleccionFinanciero` (**sin uso** desde 2026-12-11: redirige al hub
+`/Modulos`, que ya cubre esa elección con el menú restringido del FINANCIERO).
 
 - Núcleo `Paginas/FinancieroP/nucleo/`: sesión (canje token → `finAccessToken`
   12 h en localStorage; 401 → login IntegrApp), `useFinDatos` (polling),

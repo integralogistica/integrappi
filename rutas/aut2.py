@@ -188,9 +188,13 @@ async def crear_usuario(usuario: Usuario):
 
 # =========================
 # Obtener usuario por id (requiere token)
+# (2026-12-11) SOLO la cuenta propia (antes filtraba datos de cualquier
+# usuario knowing su _id).
 # =========================
 @ruta_usuario.get("/{usuario_id}", response_model=dict)
 async def obtener_usuario(usuario_id: str, usuario_actual: dict = Depends(obtener_usuario_actual)):
+    if str(usuario_actual.get("id")) != str(usuario_id):
+        raise HTTPException(status_code=403, detail="Solo puedes consultar tu propia cuenta")
     usuario = base_datos.usuarios.find_one({"_id": ObjectId(usuario_id)})
     if usuario is None:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
@@ -198,11 +202,15 @@ async def obtener_usuario(usuario_id: str, usuario_actual: dict = Depends(obtene
 
 # =========================
 # Actualizar usuario (requiere token)
-# Nota: Si NO quieres que este endpoint cambie la clave,
-# elimina la línea de 'clave'.
+# (2026-12-11) SOLO la cuenta PROPIA: antes cualquier usuario autenticado
+# podía cambiar nombre/email/CLAVE de cualquier otro (toma de cuenta de un
+# propietario con solo conocer su _id). No hay rol admin en esta colección
+# legacy — el CRUD de usuarios internos vive en /baseusuarios (ADMIN).
 # =========================
 @ruta_usuario.put("/{usuario_id}", response_model=dict)
 async def actualizar_usuario(usuario_id: str, usuario: Usuario, usuario_actual: dict = Depends(obtener_usuario_actual)):
+    if str(usuario_actual.get("id")) != str(usuario_id):
+        raise HTTPException(status_code=403, detail="Solo puedes modificar tu propia cuenta")
     usuario_actualizado = {
         "nombre": usuario.nombre,
         "email": usuario.email,
@@ -217,9 +225,12 @@ async def actualizar_usuario(usuario_id: str, usuario: Usuario, usuario_actual: 
 
 # =========================
 # Eliminar usuario (requiere token)
+# (2026-12-11) Igual que el PUT: solo la cuenta propia.
 # =========================
 @ruta_usuario.delete("/{usuario_id}", response_model=dict)
 async def eliminar_usuario(usuario_id: str, usuario_actual: dict = Depends(obtener_usuario_actual)):
+    if str(usuario_actual.get("id")) != str(usuario_id):
+        raise HTTPException(status_code=403, detail="Solo puedes eliminar tu propia cuenta")
     result = base_datos.usuarios.delete_one({"_id": ObjectId(usuario_id)})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")

@@ -18,8 +18,9 @@ if "bd.bd_cliente" not in sys.modules:
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from bson import ObjectId
 
-from rutas import otros_costos, telemetria
+from rutas import otros_costos, telemetria, baseusuarios
 from tests.test_alta_seguridad import FakeColeccion
 
 
@@ -191,25 +192,37 @@ class TestResumen(unittest.TestCase):
         self.col = ColEventosFake()
         self._respaldo = telemetria.col_eventos
         telemetria.col_eventos = self.col
-        otros_costos.col_usuarios = FakeColeccion(
-            [
-                {"_id": "u1", "usuario": "ADMIN.X", "perfil": "ADMIN", "nombre": "Admin", "activo": True},
-                {"_id": "u2", "usuario": "KABI.USER", "perfil": "CLIENTE", "nombre": "Kabi", "activo": True},
-            ]
-        )
+        # (2026-12-11) /resumen deriva la identidad del JWT: los usuarios fake
+        # viven en baseusuarios.coleccion_usuarios con ObjectId REAL (la
+        # dependencia decodifica el sub del token y hace find_one por _id).
+        self.cuentas = [
+            {"_id": ObjectId(), "usuario": "ADMIN.X", "perfil": "ADMIN",
+             "nombre": "Admin", "regional": "TODOS", "activo": True},
+            {"_id": ObjectId(), "usuario": "KABI.USER", "perfil": "CLIENTE",
+             "nombre": "Kabi", "regional": "TODOS", "activo": True},
+        ]
+        self._respaldo_base = baseusuarios.coleccion_usuarios
+        baseusuarios.coleccion_usuarios = FakeColeccion([dict(c) for c in self.cuentas])
+        self.h_admin = {"Authorization": f"Bearer {baseusuarios._crear_token_baseusuario(self.cuentas[0])}"}
+        self.h_cliente = {"Authorization": f"Bearer {baseusuarios._crear_token_baseusuario(self.cuentas[1])}"}
         self.client = cliente_de_prueba(telemetria.router)
 
     def tearDown(self):
         telemetria.col_eventos = self._respaldo
+        baseusuarios.coleccion_usuarios = self._respaldo_base
 
     def test_resumen_solo_admin(self):
-        r = self.client.get("/telemetria/resumen", params={"usuario": "KABI.USER"})
+        # Con token de CLIENTE → 403; SIN token → 401 (antes: usuario= param).
+        r = self.client.get("/telemetria/resumen", headers=self.h_cliente)
         self.assertEqual(r.status_code, 403)
-        r = self.client.get("/telemetria/resumen", params={"usuario": "no.existe"})
+        r = self.client.get("/telemetria/resumen")
+        self.assertEqual(r.status_code, 401)
+        # El usuario= del query ya no autoriza nada por sí solo.
+        r = self.client.get("/telemetria/resumen", params={"usuario": "ADMIN.X"})
         self.assertEqual(r.status_code, 401)
 
     def test_resumen_admin_kpis(self):
-        r = self.client.get("/telemetria/resumen", params={"usuario": "ADMIN.X"})
+        r = self.client.get("/telemetria/resumen", headers=self.h_admin)
         self.assertEqual(r.status_code, 200)
         data = r.json()["data"]
         self.assertEqual(data["kpi"]["eventos_total"], 12)  # 10 + 2
@@ -245,14 +258,14 @@ class TestResumen(unittest.TestCase):
     def test_resumen_fecha_invalida(self):
         r = self.client.get(
             "/telemetria/resumen",
-            params={"usuario": "ADMIN.X", "desde": "18/11/2026"},
+            headers=self.h_admin, params={"desde": "18/11/2026"},
         )
         self.assertEqual(r.status_code, 422)
 
     def test_resumen_cliente_filtro_llega_al_match(self):
         r = self.client.get(
             "/telemetria/resumen",
-            params={"usuario": "ADMIN.X", "cliente_id": "fresenius-kabi"},
+            headers=self.h_admin, params={"cliente_id": "fresenius-kabi"},
         )
         self.assertEqual(r.status_code, 200)
         for pipeline in self.col.pipelines:
@@ -264,7 +277,7 @@ class TestResumen(unittest.TestCase):
         pageviews/acciones de la telemetría general de la app (cliente_id null)."""
         r = self.client.get(
             "/telemetria/resumen",
-            params={"usuario": "ADMIN.X", "solo_portales": "true"},
+            headers=self.h_admin, params={"solo_portales": "true"},
         )
         self.assertEqual(r.status_code, 200)
         self.assertTrue(self.col.pipelines)
@@ -276,7 +289,8 @@ class TestResumen(unittest.TestCase):
         """cliente_id explícito + solo_portales: gana el filtro concreto."""
         self.client.get(
             "/telemetria/resumen",
-            params={"usuario": "ADMIN.X", "solo_portales": "true", "cliente_id": "fresenius-kabi"},
+            headers=self.h_admin,
+            params={"solo_portales": "true", "cliente_id": "fresenius-kabi"},
         )
         for pipeline in self.col.pipelines:
             self.assertEqual(pipeline[0]["$match"].get("cliente_id"), "fresenius-kabi")
@@ -286,7 +300,7 @@ class TestResumen(unittest.TestCase):
         acumulador $first SOLO vale en el nivel superior del $group — dentro
         de un _id anidado Mongo lo lee como la expresión $first (pide array).
         Los fakes no ejecutan la pipeline: acá se valida su FORMA."""
-        self.client.get("/telemetria/resumen", params={"usuario": "ADMIN.X"})
+        self.client.get("/telemetria/resumen", headers=self.h_admin)
         self.assertTrue(self.col.pipelines)
 
         def _sin_acumuladores_dentro(valor, ruta=""):

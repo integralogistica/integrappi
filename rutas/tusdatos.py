@@ -1,11 +1,11 @@
 # ============================================================
-# TUSDATOS.CO — API puente (wrapper) — SIN auth, experimental
+# TUSDATOS.CO — API puente (wrapper) — ADMIN ONLY (2026-12-11)
 # ============================================================
 # Expone localmente la API comercial de TusDatos.co (validación
-# de antecedentes de personas, empresas y vehículos) para ponerla
-# a prueba desde /docs. Es INDEPENDIENTE del módulo /seguridad:
-# no comparte colecciones, cobro ni auditoría; si alguna fuente
-# de aquí resulta útil, ese módulo la implementa con sus bots.
+# de antecedentes de personas, empresas y vehículos). Es INDEPENDIENTE
+# del módulo /seguridad: no comparte colecciones, cobro ni auditoría;
+# si alguna fuente de aquí resulta útil, ese módulo la implementa con
+# sus bots.
 #
 # Documentación oficial: https://docs.tusdatos.co/redoc
 # (spec completo copiado en TUSDATOS/referencia/openapi_tusdatos.json)
@@ -13,6 +13,15 @@
 # Auth upstream: HTTP Basic (email:password de la cuenta de
 # dash-board.tusdatos.co) leído de las variables de entorno
 # TUSDATOS_USER / TUSDATOS_PASS (integrappi/.env).
+#
+# ⚠️ (2026-12-11, auditoría de seguridad) TODO el router exige JWT de
+# baseusuarios con perfil ADMIN (dependencies del router). Antes era
+# público: cualquiera podía emitir API tokens de la cuenta
+# (POST /token), usar el proxy passthrough CON NUESTRAS CREDENCIALES
+# BASIC (ANY /proxy/{ruta}) y lanzar consultas pagadas ilimitadas.
+# Los helpers internos (_pedido, _bajar_*_pdf, _bajar_pdf_validado)
+# NO pasan por las rutas HTTP: los consume estudios_automaticos sin
+# cambiar nada.
 #
 # Flujo de una consulta en TusDatos:
 #   1. POST /api/launch            -> jobid (vigencia 2 horas)
@@ -22,7 +31,7 @@
 #   3. GET  /api/v2/report*/{id}   -> reporte html/pdf/json; el `id`
 #      aparece en los resultados SOLO cuando la consulta finaliza
 #
-# Endpoints (prefijo /tusdatos):
+# Endpoints (prefijo /tusdatos, todos ADMIN):
 #   GET    /health                          → credenciales + conectividad
 #   POST   /consultas/lanzar                → inicia consulta, devuelve jobid
 #   GET    /consultas/{jobid}               → estado/resultado del sondeo
@@ -43,13 +52,19 @@ import os
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from rutas.baseusuarios import _requiere_admin_baseusuarios
+
 logger = logging.getLogger(__name__)
 
-ruta_tusdatos = APIRouter(prefix="/tusdatos", tags=["TusDatos"])
+ruta_tusdatos = APIRouter(
+    prefix="/tusdatos",
+    tags=["TusDatos"],
+    dependencies=[Depends(_requiere_admin_baseusuarios)],
+)
 
 TUSDATOS_BASE_URL = os.getenv("TUSDATOS_BASE_URL", "https://dash-board.tusdatos.co").rstrip("/")
 TUSDATOS_USER = os.getenv("TUSDATOS_USER", "")

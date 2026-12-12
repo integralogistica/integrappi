@@ -10,4 +10,24 @@ descargas_siscore/
 *.md
 docs/
 scripts/
-bd/
+# (2026-12-11) bd/ se excluyó por error: main.py importa bd.bd_cliente y
+# bd.bd_postgres — sin el paquete la imagen NO ARRANCA. Se incluye siempre.
+
+# (2026-12-11, auditoría de seguridad) Secretos y artefactos que NO deben
+# viajar en la imagen de producción:
+# - tok_tmp.txt: JWT VIVO de un usuario (sesión robable desde la imagen)
+# - respaldo_*.json: PII de conductores/usuarios
+# - tests/, TUSDATOS/, documentacion/, *.xlsx: peso y referencia interna
+tok_tmp.txt
+respaldo_*.json
+respaldo*.json
+tests/
+TUSDATOS/
+documentacion/
+*.xlsx
+*.log
+# ⚠️ credenciales.json (clave privada GCS) NO está excluida porque la app la
+# lee en runtime (Funciones/storage_seguridad.py). Para sacarla de la imagen:
+# 1) Render → Environment → Secret Files → subir credenciales.json
+# 2) Definir GOOGLE_APPLICATION_CREDENTIALS apuntando a esa ruta
+# 3) Entonces SÍ agregarla acá.

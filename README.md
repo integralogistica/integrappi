@@ -1374,3 +1374,27 @@ Archivos: `rutas/siscore_consultas.py` (helpers `_cajas_cliente_medical`/`_calcu
 - **Excel del histórico** (`POST /siscore/historico/exportar-excel`, hoja «Historico Pedidos»): nueva columna **«Vl. Planeado MC»** junto a «Diferencia» (formato moneda, verde; vacía en históricos previos al cambio). La hoja «Detalle por Pedido» no cambia.
 - **PedidosCompletados — consecutivo clicable**: al hacer clic sobre el consecutivo del vehículo se abre un modal con **info del vehículo**, **trazabilidad del flujo** (registrado por, solicitó ajuste, ajustó destino, autorizado por + fecha, actualizó pedido Vulcano — con **nombres resueltos** de baseusuarios), **historial de reaperturas** (deduplicado) y **comentarios/observaciones de cada pedido**. El botón **«Reabrir en Pedidos» (solo ADMIN) vive ahora dentro de ese modal** (antes estaba junto al consecutivo en la tabla).
 - Nuevo endpoint: `GET /pedidos/trazabilidad-vehiculo?consecutivo_vehiculo=…` (lee `pedidos_completados` con fallback a `pedidos`; mismo alcance de lectura que el listado). Archivos: `rutas/pedidos.py`, `TablaPedidosCompletados.tsx` + su CSS, `apiPedidos.tsx`. **Deploy backend + frontend JUNTOS.**
+
+## Actualizaciones Recientes (2026-12-11)
+
+### 🔐 Fortalecimiento de seguridad: JWT en CRUD baseusuarios, reset robusto y routers operativos con token
+
+Auditoría defensiva completa (backend + frontend). Los módulos `fin_*` y `seguridad_estudios` ya estaban bien protegidos; el resto autenticaba por **afirmación del cliente** (el parámetro `usuario=` del frontend). Tres rondas en un mismo deploy — detalle completo en `documentacion/CHANGELOG.md` [2026-12-11]:
+
+**1. CRUD y recuperación (`rutas/baseusuarios.py`)**
+- Dependencia `_requiere_admin_baseusuarios` (JWT + ADMIN) en los 13 endpoints administrativos → **muere la auto-elevación a ADMIN** (`POST /` público que aceptaba perfil ADMIN, `PATCH /{id}/perfil`, cambio de claves…). Públicos a propósito: `/perfiles-meta`, `/perfiles-disponibles`, `/despachadores`, logins, token, recuperación.
+- Reset rehecho al modelo de `seguridad_estudios`: **6 dígitos `secrets`, solo hash bcrypt (`recovery_code_hash`), 15 min, 5 intentos, cooldown 60 s**; el oráculo `/validarCodigoRecuperacion` ya no da intentos ilimitados y los códigos legacy en claro quedan inválidos. FIX `re.escape` en `loginseguridad` y `/recuperar/*`.
+- `rutas/aut2.py`: GET/PUT/DELETE `/usuarios/{id}` solo cuenta propia; `bd/models/usuario.py` sin `clave` en respuestas.
+
+**2. Superficies abiertas**
+- **`/tusdatos` entero con ADMIN** (mata `/proxy/{ruta}` con credenciales Basic y `POST /token`); helpers internos intactos para `estudios_automaticos`.
+- `/debug/*` con ADMIN; `/ip` enmascara `usuario:clave@`; `/env` sin previews.
+- `/docs` `/redoc` `/openapi.json` **off en Render** (reactivar: `HABILITAR_DOCS=1`; local intacto).
+- `.dockerignore`: +`tok_tmp.txt`, `respaldo_*.json`, `tests/`, `TUSDATOS/`, `documentacion/`, `*.xlsx`; **quitada la exclusión de `bd/`** (la imagen no arrancaba sin `bd.bd_cliente`).
+
+**3. Routers operativos con identidad del token (patrón ContextVar)**
+- `_actor_desde_token` (dependencia de router) valida el Bearer y setea `_actor_oc`; `_resolver_usuario()` lee el ContextVar y **IGNORA el `usuario=` del cliente**; `_resolver_usuario_bd` queda de fallback para módulos no migrados y tests.
+- Migrados: **`otros_costos.py`** (completo), **`cuentas_placa.py`**, **`indicadores_cliente.py`** (`consulta-guia` era ANÓNIMO), **`telemetria.py`** solo `/resumen` (beacon `/evento` abierto a propósito).
+- **JWT 20 min → 12 h** (`JWT_EXPIRE_MINUTES` default 720); la dependencia re-valida `activo` en BD en cada request.
+
+**Tests**: +20 (incl. suplantación `usuario=ADMIN.X` con token OPERATIVO → perfil OPERATIVO); suite **1287 OK**. **Deploy backend + frontend JUNTOS (obligatorio)**. Pendiente: rotar secrets (provisos comprometidos) y ronda 4 (`vehiculos`, `conductores`, `citas_entrega`/`novedades_ot`/`apariencia`, `sync_v3`, firma webhook WA, biometría).

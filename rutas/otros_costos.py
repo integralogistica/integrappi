@@ -26,7 +26,7 @@ from typing import List, Literal, Optional
 from uuid import uuid4
 
 from bson import ObjectId
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from google.cloud import storage
 from PIL import Image
@@ -36,9 +36,45 @@ from pymongo.errors import DuplicateKeyError
 from bd.bd_cliente import bd_cliente
 from Funciones.utilidades_texto import norm_cliente_oc
 from Funciones.whatsapp_utils_integra import enviar_template_sync
+from rutas.baseusuarios import obtener_baseusuario_actual
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/otros-costos", tags=["Otros Costos"])
+# ── Identidad desde JWT (2026-12-11, auditoría de seguridad) ───────────────────
+# Antes TODA la autorización de este módulo se basaba en el parámetro
+# `usuario` que enviaba el frontend (query o body): cualquiera que conociera
+# un nombre de usuario ADMIN podía actuar en su nombre (los perfiles se
+# derivaban de la BD, pero la IDENTIDAD era declarada por el cliente).
+# Ahora el router EXIGE Bearer JWT del login de baseusuarios y la identidad
+# se toma del TOKEN: el `usuario=` que siga enviando el frontend se IGNORA.
+# Los endpoints no cambiaron: _resolver_usuario() devuelve el mismo dict de
+# siempre, solo que ahora sale del token (ContextVar por request).
+from contextvars import ContextVar  # noqa: E402
+
+_actor_oc: ContextVar[Optional[dict]] = ContextVar("actor_otros_costos", default=None)
+
+
+async def _actor_desde_token(actual: dict = Depends(obtener_baseusuario_actual)) -> dict:
+    """Dependencia a nivel de ROUTER: valida el JWT, arma el dict de actor con
+    la MISMA forma que producía _resolver_usuario (los endpoints no se tocan)."""
+    actor = {
+        "usuario": actual["usuario"],
+        "perfil": str(actual.get("perfil", "")).upper(),
+        "regional": actual.get("regional", ""),
+        "nombre": actual.get("nombre", ""),
+        "id": actual["id"],
+        "clientes_aprobacion": [
+            c for c in (actual.get("clientes_aprobacion") or []) if isinstance(c, str)
+        ],
+    }
+    _actor_oc.set(actor)
+    return actor
+
+
+router = APIRouter(
+    prefix="/otros-costos",
+    tags=["Otros Costos"],
+    dependencies=[Depends(_actor_desde_token)],
+)
 
 # Colombia = UTC-5. El servidor corre en UTC y Mongo guarda los datetime como
 # instantes UTC; los límites por "día Colombia" se alinean sumando 5 h.
@@ -307,12 +343,11 @@ def _doc_coincide_regional(doc: dict, valor: str) -> bool:
 
 
 # ── Resolución de identidad / autorización ────────────────────────────────────
-def _resolver_usuario(usuario: str) -> dict:
-    """Devuelve el perfil/region/nombre REALES del usuario desde baseusuarios.
-
-    El backend NO confía en el perfil que envía el frontend: lo deriva de la BD.
-    Lanza 401 si no llega usuario / no existe, 403 si está inactivo.
-    """
+def _resolver_usuario_bd(usuario: str) -> dict:
+    """Resolución LEGACY por nombre de usuario (lo que enviaba el frontend).
+    Queda como fallback para módulos que aún no migran a token (telemetría,
+    apariencia) y para los tests unitarios. En los endpoints de este router
+    NUNCA se ejecuta: la dependencia del router ya seteó el actor del JWT."""
     if not usuario or not str(usuario).strip():
         raise HTTPException(status_code=401, detail="No autenticado")
     u = str(usuario).strip().upper()
@@ -331,6 +366,19 @@ def _resolver_usuario(usuario: str) -> dict:
             c for c in (doc.get("clientes_aprobacion") or []) if isinstance(c, str)
         ],
     }
+
+
+def _resolver_usuario(usuario: str) -> dict:
+    """Identidad del actor. En este router SIEMPRE la del JWT validado por la
+    dependencia (_actor_desde_token → ContextVar): el parámetro `usuario` que
+    el frontend siga enviando SE IGNORA — antes la identidad era declarada por
+    el cliente y cualquiera suplantaba a un ADMIN con solo conocer su nombre.
+    Si no hay actor en contexto (llamadas de otros módulos/tests que aún usan
+    el patrón por nombre), cae al lookup legacy."""
+    actor = _actor_oc.get()
+    if actor is not None:
+        return actor
+    return _resolver_usuario_bd(usuario)
 
 
 def _requiere(info: dict, perfiles: set[str], accion: str):

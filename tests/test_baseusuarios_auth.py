@@ -1,6 +1,7 @@
 import asyncio
 import re
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import jwt
@@ -153,6 +154,84 @@ class BaseUsuariosAuthTests(unittest.TestCase):
             actual = asyncio.run(baseusuarios.obtener_baseusuario_actual(token))
         self.assertEqual(actual["usuario"], "ADMIN_TEST")
         self.assertEqual(actual["perfil"], "ADMIN")
+
+
+class FakeRecuperacion(FakeCollection):
+    """Extiende el fake con update_one ($set/$inc/$unset) para los helpers
+    de recuperación de contraseña."""
+
+    def update_one(self, filtro, cambio):
+        for doc in self.documents:
+            if doc.get("_id") == filtro.get("_id"):
+                if "$set" in cambio:
+                    doc.update(cambio["$set"])
+                if "$inc" in cambio:
+                    for k, v in cambio["$inc"].items():
+                        doc[k] = (doc.get(k) or 0) + v
+                if "$unset" in cambio:
+                    for k in cambio["$unset"]:
+                        doc.pop(k, None)
+
+
+class RecuperacionClaveTests(unittest.TestCase):
+    """(2026-12-11) Endurecimiento: código de 6 dígitos SOLO como hash bcrypt,
+    expiración 15 min, 5 intentos, cooldown de re-emisión y muerte del campo
+    legacy en claro (`recovery_code`)."""
+
+    def setUp(self):
+        self.doc = {"_id": ObjectId(), "usuario": "ADMIN_TEST",
+                    "correo": "admin@example.com", "perfil": "ADMIN"}
+
+    def _emitir(self, doc):
+        with patch.object(baseusuarios, "coleccion_usuarios", FakeRecuperacion(doc)):
+            return baseusuarios._emitir_codigo_recuperacion(doc)
+
+    def _validar(self, doc, codigo):
+        with patch.object(baseusuarios, "coleccion_usuarios", FakeRecuperacion(doc)):
+            return baseusuarios._codigo_recuperacion_valido(doc, codigo)
+
+    def test_codigo_seis_digitos_y_valida_roundtrip(self):
+        codigo = self._emitir(self.doc)
+        self.assertIsNotNone(codigo)
+        self.assertTrue(codigo.isdigit())
+        self.assertEqual(len(codigo), 6)
+        # En BD NO queda el código en claro: solo su hash.
+        self.assertNotEqual(self.doc.get("recovery_code_hash"), codigo)
+        self.assertTrue(es_hash(self.doc.get("recovery_code_hash", "")))
+        self.assertNotIn("recovery_code", self.doc)
+        self.assertTrue(self._validar(self.doc, codigo))
+
+    def test_codigo_erroneo_consume_intentos_y_muere(self):
+        self._emitir(self.doc)
+        for _ in range(baseusuarios.RECUPERACION_MAX_INTENTOS):
+            self.assertFalse(self._validar(self.doc, "000000"))
+        # Presupuesto agotado: incluso el código CORRECTO ya no valida.
+        self.assertEqual(self.doc["recovery_intentos"], baseusuarios.RECUPERACION_MAX_INTENTOS)
+
+    def test_codigo_expirado_no_valida(self):
+        codigo = self._emitir(self.doc)
+        self.doc["recovery_expira"] = datetime.now(timezone.utc) - timedelta(minutes=1)
+        # Expirado: el código CORRECTO tampoco valida (y ni consume intentos).
+        self.assertFalse(self._validar(self.doc, codigo))
+        self.assertEqual(self.doc.get("recovery_intentos", 0), 0)
+
+    def test_cooldown_bloquea_reemision(self):
+        self.assertIsNotNone(self._emitir(self.doc))
+        # Segunda emisión inmediata: None (no repone el presupuesto de intentos).
+        self.assertIsNone(self._emitir(self.doc))
+
+    def test_codigo_legacy_en_claro_ya_no_valida(self):
+        """Docs con el campo viejo `recovery_code` EN CLARO quedan
+        automáticamente inválidos: solo se consulta el hash."""
+        self.doc["recovery_code"] = "1234"
+        self.assertFalse(self._validar(self.doc, "1234"))
+
+    def test_codigo_corto_de_4_digitos_imposible(self):
+        """El espacio de códigos ya no es 9.000 (4 dígitos) sino 1.000.000,
+        generado con `secrets` (no `random`)."""
+        for _ in range(20):
+            self.assertEqual(len(self._emitir(self.doc) or ""), 6)
+            self.doc.pop("recovery_solicitado_en", None)  # saltar cooldown
 
 
 if __name__ == "__main__":

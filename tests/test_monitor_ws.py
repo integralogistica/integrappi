@@ -22,6 +22,7 @@ if "bd.bd_cliente" not in sys.modules:
     sys.modules["bd.bd_cliente"] = _stub
 
 import httpx
+from bson import ObjectId
 
 from Funciones import monitor_ws
 
@@ -290,12 +291,23 @@ class ConsultaGuiaMonitorTests(unittest.TestCase):
     def setUp(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
-        from rutas import indicadores_cliente
+        from rutas import indicadores_cliente, baseusuarios
+        from tests.test_alta_seguridad import FakeColeccion
 
         app = FastAPI()
         app.include_router(indicadores_cliente.router)
         self.client = TestClient(app, raise_server_exceptions=False)
         self.mod = indicadores_cliente
+        # (2026-12-11) El router exige Bearer JWT: se autentica como ADMIN.
+        self._respaldo_base = baseusuarios.coleccion_usuarios
+        self.cuenta = {"_id": ObjectId(), "usuario": "ADMIN.X", "perfil": "ADMIN",
+                       "nombre": "Admin", "regional": "TODOS", "activo": True}
+        baseusuarios.coleccion_usuarios = FakeColeccion([dict(self.cuenta)])
+        self.auth = {"Authorization": f"Bearer {baseusuarios._crear_token_baseusuario(self.cuenta)}"}
+
+    def tearDown(self):
+        from rutas import baseusuarios
+        baseusuarios.coleccion_usuarios = self._respaldo_base
 
     def _consultar(self, estado_tms: str, estado_siscore: str):
         ws = AsyncMock(return_value=_payload_siscore(estado_siscore))
@@ -311,7 +323,8 @@ class ConsultaGuiaMonitorTests(unittest.TestCase):
              patch("Funciones.monitor_ws.consultar_vehiculo_monitor", monitor):
             col_nov.find_one.return_value = None
             col_cita.find_one.return_value = None
-            r = self.client.get("/indicadores-cliente/fresenius-kabi/consulta-guia", params={"guia": "999123"})
+            r = self.client.get("/indicadores-cliente/fresenius-kabi/consulta-guia",
+                                params={"guia": "999123"}, headers=self.auth)
             monitor_llamado = monitor.await_count > 0
         return r, monitor_llamado
 
@@ -340,7 +353,8 @@ class ConsultaGuiaMonitorTests(unittest.TestCase):
              patch("Funciones.monitor_ws.consultar_vehiculo_monitor", monitor):
             col_nov.find_one.return_value = None
             col_cita.find_one.return_value = None
-            r = self.client.get("/indicadores-cliente/fresenius-kabi/consulta-guia", params={"guia": "999123"})
+            r = self.client.get("/indicadores-cliente/fresenius-kabi/consulta-guia",
+                                params={"guia": "999123"}, headers=self.auth)
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.json()["success"])
         self.assertNotIn("vehiculo", r.json()["data"])
@@ -356,7 +370,8 @@ class ConsultaGuiaMonitorTests(unittest.TestCase):
              patch("Funciones.monitor_ws.consultar_vehiculo_monitor", monitor):
             col_nov.find_one.return_value = None
             col_cita.find_one.return_value = None
-            r = self.client.get("/indicadores-cliente/fresenius-kabi/consulta-guia", params={"guia": "999123"})
+            r = self.client.get("/indicadores-cliente/fresenius-kabi/consulta-guia",
+                                params={"guia": "999123"}, headers=self.auth)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(monitor.await_count, 0)
 

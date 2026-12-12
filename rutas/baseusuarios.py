@@ -5,8 +5,8 @@ from bson import ObjectId
 from pydantic import BaseModel
 from typing import List, Optional
 import os
-import random
-import resend 
+import secrets
+import resend
 import requests
 import re
 import jwt
@@ -26,7 +26,13 @@ coleccion_usuarios = base_datos["baseusuarios"]
 
 BASEUSUARIOS_JWT_SECRET = os.getenv("JWT_SECRET", "cambia_esta_clave_por_una_bien_larga_y_aleatoria")
 BASEUSUARIOS_JWT_ALGORITHM = "HS256"
-BASEUSUARIOS_TOKEN_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "20"))
+# (2026-12-11) 20 min → 12 h: los routers operativos (otros-costos, cuentas-placa,
+# indicadores, telemetría) ahora EXIGEN este Bearer; con 20 min los usuarios
+# quedaban expulsados a mitad de jornada. La dependencia re-valida contra la
+# BD en CADA request (usuario inactivo → 401 inmediato), así que la vida larga
+# solo expone a quien NO desactiven/cambien de cuenta. Sobreescribir con
+# JWT_EXPIRE_MINUTES si se quiere otra ventana.
+BASEUSUARIOS_TOKEN_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
 baseusuarios_oauth2 = OAuth2PasswordBearer(
     tokenUrl="baseusuarios/token",
     scheme_name="BaseUsuariosOAuth2",
@@ -304,6 +310,17 @@ async def obtener_baseusuario_actual(token: str = Depends(baseusuarios_oauth2)):
         raise error
     return modelo_usuario(usuario)
 
+
+def _requiere_admin_baseusuarios(actual: dict = Depends(obtener_baseusuario_actual)) -> dict:
+    """(2026-12-11) Guard del CRUD administrativo: JWT válido del login de
+    baseusuarios + perfil ADMIN. Antes de este cambio TODO el CRUD era público
+    — cualquiera podía crear cuentas ADMIN, elevar perfiles o cambiar claves
+    sin estar autenticado. Los endpoints de solo-lectura inofensivos
+    (/perfiles-meta, /perfiles-disponibles, /despachadores) siguen abiertos."""
+    if str(actual.get("perfil", "")).upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Se requiere perfil ADMIN")
+    return actual
+
 def normalizar_clientes(clientes: Optional[List[str]]) -> List[str]:
     clientes_validos = {"KABI", "MEDICAL_CARE"}
     clientes_normalizados = []
@@ -425,77 +442,145 @@ def enviar_correo_codigo(destinatario: str, codigo: str):
 # ==============================================================================
 # 🔐 RUTAS DE RECUPERACIÓN
 # ==============================================================================
+# (2026-12-11) Endurecimiento del flujo (auditoría de seguridad): antes el
+# código era de 4 dígitos EN CLARO, sin expiración y sin límite de intentos —
+# y /validarCodigoRecuperacion era un oráculo ({valido: true/false}) que no
+# consumía el código, así que las 9.000 combinaciones se agotaban por fuerza
+# bruta y se tomaba cualquier cuenta (incluidas ADMIN). Modelo nuevo (espejo
+# del módulo de Estudios de Seguridad): 6 dígitos con `secrets`, guardado
+# SOLO como hash bcrypt, expira en 15 min, 5 intentos por código y cooldown
+# de 60 s para re-emitir (un atacante no puede pedir códigos en cascada para
+# reponer el presupuesto de intentos).
+RECUPERACION_CODIGO_DIGITOS = 6
+RECUPERACION_EXPIRA_MIN = 15
+RECUPERACION_MAX_INTENTOS = 5
+RECUPERACION_COOLDOWN_SEG = 60
+
+
+def _emitir_codigo_recuperacion(usuario_doc: dict):
+    """Genera y persiste el código de verificación. Devuelve el código EN
+    CLARO únicamente para enviarlo por correo; None si el cooldown de 60 s
+    (por usuario) bloqueó la emisión — no lanza para no revelar timing."""
+    ahora = datetime.now(timezone.utc)
+    ultimo = usuario_doc.get("recovery_solicitado_en")
+    if ultimo is not None:
+        if ultimo.tzinfo is None:  # pymongo devuelve datetimes naive UTC
+            ultimo = ultimo.replace(tzinfo=timezone.utc)
+        if (ahora - ultimo).total_seconds() < RECUPERACION_COOLDOWN_SEG:
+            return None
+    codigo = f"{secrets.randbelow(10 ** RECUPERACION_CODIGO_DIGITOS):0{RECUPERACION_CODIGO_DIGITOS}d}"
+    coleccion_usuarios.update_one(
+        {"_id": usuario_doc["_id"]},
+        {
+            "$set": {
+                "recovery_code_hash": crear_hash(codigo),
+                "recovery_expira": ahora + timedelta(minutes=RECUPERACION_EXPIRA_MIN),
+                "recovery_intentos": 0,
+                "recovery_solicitado_en": ahora,
+            },
+            # Legado: los códigos viejos se guardaban EN CLARO en este campo.
+            "$unset": {"recovery_code": ""},
+        },
+    )
+    return codigo
+
+
+def _codigo_recuperacion_valido(usuario_doc: dict, codigo: str) -> bool:
+    """Valida el código contra el HASH almacenado. Expira a los 15 min y cada
+    fallo consume un intento ($inc atómico); a los 5 fallos el código muere
+    hasta emitir uno nuevo. El acierto NO limpia nada: el código sigue siendo
+    necesario para el cambio de clave definitivo (que sí limpia todo)."""
+    hash_almacenado = usuario_doc.get("recovery_code_hash")
+    expira = usuario_doc.get("recovery_expira")
+    if not hash_almacenado or expira is None:
+        return False
+    if expira.tzinfo is None:
+        expira = expira.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) > expira:
+        return False
+    if int(usuario_doc.get("recovery_intentos") or 0) >= RECUPERACION_MAX_INTENTOS:
+        return False
+    if verificar_clave(str(codigo).strip(), str(hash_almacenado)):
+        return True
+    coleccion_usuarios.update_one(
+        {"_id": usuario_doc["_id"]}, {"$inc": {"recovery_intentos": 1}}
+    )
+    return False
+
+
+def _limpiar_recuperacion(usuario_id) -> None:
+    """Limpia todo rastro del código tras un cambio de clave exitoso."""
+    coleccion_usuarios.update_one(
+        {"_id": usuario_id},
+        {"$unset": {
+            "recovery_code": "", "recovery_code_hash": "", "recovery_expira": "",
+            "recovery_intentos": "", "recovery_solicitado_en": "",
+        }},
+    )
 
 # 1. Verificar Usuario
 @ruta_baseusuarios.post("/verificarRecuperacion")
 async def verificar_recuperacion(data: VerificarInput, background_tasks: BackgroundTasks):
     usuario_norm = data.usuario.strip().upper()
-    
+
     usuario = coleccion_usuarios.find_one({
         "usuario": usuario_norm,
         "perfil": data.perfil.upper()
     })
-    
+
     if not usuario:
         return {"existe": False}
 
-    codigo = str(random.randint(1000, 9999))
-    
-    coleccion_usuarios.update_one(
-        {"_id": usuario["_id"]},
-        {"$set": {"recovery_code": codigo}}
-    )
-    
-    correo_destino = usuario.get("correo") or usuario_norm
+    codigo = _emitir_codigo_recuperacion(usuario)
+    if codigo is None:
+        return {"existe": True, "mensaje": "Código enviado recientemente; espera un momento para pedir otro"}
 
+    correo_destino = usuario.get("correo") or usuario_norm
     background_tasks.add_task(enviar_correo_codigo, correo_destino, codigo)
 
     return {"existe": True, "mensaje": "Código generado"}
 
 
-# 2. Validar Código
+# 2. Validar Código (cada intento fallido consume uno de los 5 permitidos)
 @ruta_baseusuarios.post("/validarCodigoRecuperacion")
 async def validar_codigo_recuperacion(data: ValidarCodigoInput):
     usuario_norm = data.usuario.strip().upper()
-    
+
     usuario = coleccion_usuarios.find_one({
-        "usuario": usuario_norm, 
+        "usuario": usuario_norm,
         "perfil": data.perfil.upper()
     })
-    
-    if not usuario: 
+
+    if not usuario:
         return {"valido": False}
-    
-    codigo_guardado = usuario.get("recovery_code")
-    es_valido = (codigo_guardado is not None) and (codigo_guardado == data.codigo)
-    
-    return {"valido": es_valido}
+
+    return {"valido": _codigo_recuperacion_valido(usuario, data.codigo)}
 
 
 # 3. Cambiar Contraseña
 @ruta_baseusuarios.post("/cambiarClaveConductor")
 async def cambiar_clave_conductor(data: CambioClaveInput):
     usuario_norm = data.usuario.strip().upper()
-    
+
     usuario = coleccion_usuarios.find_one({
-        "usuario": usuario_norm, 
+        "usuario": usuario_norm,
         "perfil": data.perfil.upper()
     })
-    
-    if not usuario: 
+
+    if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
 
-    codigo_guardado = usuario.get("recovery_code")
-    if not codigo_guardado or codigo_guardado != data.codigo:
-         raise HTTPException(status_code=403, detail="Código inválido o expirado")
+    if not _codigo_recuperacion_valido(usuario, data.codigo):
+        raise HTTPException(status_code=403, detail="Código inválido o expirado")
+
+    if len(data.nuevaClave.strip()) < 6:
+        raise HTTPException(status_code=422, detail="La nueva clave debe tener al menos 6 caracteres")
 
     coleccion_usuarios.update_one(
         {"_id": usuario["_id"]},
-        {
-            "$set": {"clave": crear_hash(data.nuevaClave.strip())},
-            "$unset": {"recovery_code": ""}
-        }
+        {"$set": {"clave": crear_hash(data.nuevaClave.strip())}}
     )
+    _limpiar_recuperacion(usuario["_id"])
     return {"mensaje": "Clave actualizada correctamente"}
 
 
@@ -507,23 +592,14 @@ async def cambiar_clave_conductor(data: CambioClaveInput):
 async def recuperar_base_solicitar(data: RecuperarBaseInput, background_tasks: BackgroundTasks):
     correo_norm = data.correo.strip().lower()
 
-    doc = coleccion_usuarios.find_one({"correo": {"$regex": f"^{correo_norm}$", "$options": "i"}})
+    doc = coleccion_usuarios.find_one({"correo": {"$regex": f"^{re.escape(correo_norm)}$", "$options": "i"}})
     if not doc:
         print(f"⚠️ Recuperación: correo NO encontrado en BD → {correo_norm}")
         return {"mensaje": "Si el correo está registrado, se enviará un código de verificación."}
 
-    print(f"✅ Recuperación: correo encontrado → {correo_norm} | usuario: {doc.get('usuario')} | correo en BD: {doc.get('correo')}")
-    print(f"🔑 Código generado: para {correo_norm}")
-    print(f"📧 RESEND_API_KEY configurada: {'Sí' if resend.api_key and 'TuApiKeyAqui' not in resend.api_key else 'NO'}")
-    print(f"📧 MAIL_FROM: {MAIL_FROM}")
-
-    codigo = str(random.randint(1000, 9999))
-    coleccion_usuarios.update_one(
-        {"_id": doc["_id"]},
-        {"$set": {"recovery_code": codigo}}
-    )
-
-    background_tasks.add_task(enviar_correo_codigo, correo_norm, codigo)
+    codigo = _emitir_codigo_recuperacion(doc)
+    if codigo is not None:
+        background_tasks.add_task(enviar_correo_codigo, correo_norm, codigo)
 
     return {"mensaje": "Si el correo está registrado, se enviará un código de verificación."}
 
@@ -532,21 +608,21 @@ async def recuperar_base_solicitar(data: RecuperarBaseInput, background_tasks: B
 async def recuperar_base_confirmar(data: ConfirmarBaseInput):
     correo_norm = data.correo.strip().lower()
 
-    doc = coleccion_usuarios.find_one({"correo": {"$regex": f"^{correo_norm}$", "$options": "i"}})
+    doc = coleccion_usuarios.find_one({"correo": {"$regex": f"^{re.escape(correo_norm)}$", "$options": "i"}})
     if not doc:
         raise HTTPException(status_code=400, detail="Correo no encontrado")
 
-    codigo_guardado = doc.get("recovery_code")
-    if not codigo_guardado or codigo_guardado != data.codigo:
+    if not _codigo_recuperacion_valido(doc, data.codigo):
         raise HTTPException(status_code=403, detail="Código inválido o expirado")
+
+    if len(data.nuevaClave.strip()) < 6:
+        raise HTTPException(status_code=422, detail="La nueva clave debe tener al menos 6 caracteres")
 
     coleccion_usuarios.update_one(
         {"_id": doc["_id"]},
-        {
-            "$set": {"clave": crear_hash(data.nuevaClave.strip())},
-            "$unset": {"recovery_code": ""}
-        }
+        {"$set": {"clave": crear_hash(data.nuevaClave.strip())}}
     )
+    _limpiar_recuperacion(doc["_id"])
     return {"mensaje": "Contraseña actualizada correctamente"}
 
 
@@ -555,7 +631,7 @@ async def recuperar_base_confirmar(data: ConfirmarBaseInput):
 # ==============================================================================
 
 @ruta_baseusuarios.post("/", response_model=dict)
-async def crear_baseusuario(data: BaseUsuario):
+async def crear_baseusuario(data: BaseUsuario, admin: dict = Depends(_requiere_admin_baseusuarios)):
     if coleccion_usuarios.find_one({"usuario": data.usuario.upper()}):
         raise HTTPException(status_code=400, detail="El usuario ya existe")
 
@@ -599,7 +675,7 @@ async def crear_baseusuario(data: BaseUsuario):
 
 
 @ruta_baseusuarios.get("/", response_model=List[dict])
-async def obtener_baseusuarios():
+async def obtener_baseusuarios(admin: dict = Depends(_requiere_admin_baseusuarios)):
     usuarios = coleccion_usuarios.find()
     return [modelo_usuario(u) for u in usuarios]
 
@@ -701,7 +777,7 @@ async def listar_despachadores():
     
 
 @ruta_baseusuarios.get("/{usuario_id}", response_model=dict)
-async def obtener_baseusuario(usuario_id: str):
+async def obtener_baseusuario(usuario_id: str, admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(usuario_id)
     except Exception:
@@ -715,7 +791,7 @@ async def obtener_baseusuario(usuario_id: str):
 
 
 @ruta_baseusuarios.put("/{usuario_id}", response_model=dict)
-async def actualizar_baseusuario(usuario_id: str, data: BaseUsuario):
+async def actualizar_baseusuario(usuario_id: str, data: BaseUsuario, admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(usuario_id)
     except Exception:
@@ -767,7 +843,7 @@ async def actualizar_baseusuario(usuario_id: str, data: BaseUsuario):
 
 
 @ruta_baseusuarios.delete("/{usuario_id}", response_model=dict)
-async def eliminar_baseusuario(usuario_id: str):
+async def eliminar_baseusuario(usuario_id: str, admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(usuario_id)
     except Exception:
@@ -843,7 +919,7 @@ async def token_baseusuario(form_data: OAuth2PasswordRequestForm = Depends()):
 
 
 @ruta_baseusuarios.patch("/{id}/activo", response_model=dict)
-async def toggle_activo_usuario(id: str, activo: bool = Body(..., embed=True)):
+async def toggle_activo_usuario(id: str, activo: bool = Body(..., embed=True), admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(id)
     except Exception:
@@ -857,7 +933,7 @@ async def toggle_activo_usuario(id: str, activo: bool = Body(..., embed=True)):
 _NOTIF_MC_VALIDAS = {'retraso_operacion', 'sin_cruce'}
 
 @ruta_baseusuarios.patch("/{id}/notificaciones_mc", response_model=dict)
-async def actualizar_notificaciones_mc(id: str, notificaciones_mc: List[str] = Body(..., embed=True)):
+async def actualizar_notificaciones_mc(id: str, notificaciones_mc: List[str] = Body(..., embed=True), admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(id)
     except Exception:
@@ -872,7 +948,7 @@ async def actualizar_notificaciones_mc(id: str, notificaciones_mc: List[str] = B
 
 
 @ruta_baseusuarios.patch("/{id}/datos", response_model=dict)
-async def actualizar_datos_usuario(id: str, data: ActualizarDatosInput):
+async def actualizar_datos_usuario(id: str, data: ActualizarDatosInput, admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(id)
     except Exception:
@@ -917,7 +993,7 @@ async def actualizar_datos_usuario(id: str, data: ActualizarDatosInput):
 
 
 @ruta_baseusuarios.patch("/{id}/clientes", response_model=dict)
-async def actualizar_clientes_usuario(id: str, data: ActualizarClientesInput):
+async def actualizar_clientes_usuario(id: str, data: ActualizarClientesInput, admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(id)
     except Exception:
@@ -936,7 +1012,7 @@ async def actualizar_clientes_usuario(id: str, data: ActualizarClientesInput):
 
 
 @ruta_baseusuarios.patch("/{id}/clientes-aprobacion", response_model=dict)
-async def actualizar_clientes_aprobacion_usuario(id: str, data: ActualizarClientesAprobacionInput):
+async def actualizar_clientes_aprobacion_usuario(id: str, data: ActualizarClientesAprobacionInput, admin: dict = Depends(_requiere_admin_baseusuarios)):
     """Alcance de aprobación por cliente en Otros Costos (sólo tiene efecto en
     perfiles COORDINADOR/CONTROL): [] = TODOS los clientes."""
     try:
@@ -961,7 +1037,7 @@ async def actualizar_clientes_aprobacion_usuario(id: str, data: ActualizarClient
 
 
 @ruta_baseusuarios.patch("/{id}/clientes-siscore", response_model=dict)
-async def actualizar_clientes_siscore_usuario(id: str, data: ActualizarClientesSiscoreInput):
+async def actualizar_clientes_siscore_usuario(id: str, data: ActualizarClientesSiscoreInput, admin: dict = Depends(_requiere_admin_baseusuarios)):
     """(2026-10-29) Clientes que el usuario puede ver, tomados del catálogo
     `clientes_siscore` (NITs). Asignable a CUALQUIER perfil, sin importar el
     rango. Es la fuente de verdad: el campo `clientes` (portales KABI /
@@ -995,7 +1071,7 @@ class ActualizarPerfilInput(BaseModel):
     perfil: str
 
 @ruta_baseusuarios.patch("/{id}/perfil", response_model=dict)
-async def actualizar_perfil_usuario(id: str, data: ActualizarPerfilInput):
+async def actualizar_perfil_usuario(id: str, data: ActualizarPerfilInput, admin: dict = Depends(_requiere_admin_baseusuarios)):
     try:
         oid = ObjectId(id)
     except Exception:
@@ -1026,7 +1102,7 @@ class ActualizarPerfilesAdicionalesInput(BaseModel):
 
 
 @ruta_baseusuarios.patch("/{id}/perfiles-adicionales", response_model=dict)
-async def actualizar_perfiles_adicionales(id: str, data: ActualizarPerfilesAdicionalesInput):
+async def actualizar_perfiles_adicionales(id: str, data: ActualizarPerfilesAdicionalesInput, admin: dict = Depends(_requiere_admin_baseusuarios)):
     """(2026-10-15) Perfiles ADICIONALES del usuario (PADRINO; 2026-11-30
     también VISUALIZADOR): el perfil principal NO cambia — p. ej. un OPERATIVO
     que además entra al portal de Seguridad en modo Padrino, o un FINANCIERO
@@ -1052,7 +1128,9 @@ async def login_seguridad(correo: str = Body(..., embed=True), clave: str = Body
     correo_limpio = correo.strip()
     clave_ingresada = clave.strip()
     encontrado = coleccion_usuarios.find_one({
-        "correo": {"$regex": f"^{correo_limpio}$", "$options": "i"}
+        # (2026-12-11) re.escape: sin él, un correo con metacaracteres regex
+        # permitía enumerar cuentas carácter a carácter (ReDoS/inyección).
+        "correo": {"$regex": f"^{re.escape(correo_limpio)}$", "$options": "i"}
     })
     
     if not encontrado:

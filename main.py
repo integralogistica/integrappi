@@ -3,6 +3,7 @@ load_dotenv()
 
 import asyncio
 import logging
+import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -196,7 +197,18 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(lifespan=lifespan)
+# (2026-12-11, auditoría de seguridad) /docs, /redoc y /openapi.json exponen
+# el mapa completo de endpoints (~400, la mayoría aún sin auth) a cualquiera.
+# En Render (RENDER=true) se desactivan; para reactivarlos ahí definir
+# HABILITAR_DOCS=1 en el dashboard. En local siguen disponibles.
+_docs_habilitados = os.getenv("HABILITAR_DOCS", "").lower() in ("1", "true", "si", "sí")
+_en_render = os.getenv("RENDER", "").lower() == "true"
+app = FastAPI(
+    lifespan=lifespan,
+    docs_url="/docs" if (_docs_habilitados or not _en_render) else None,
+    redoc_url="/redoc" if (_docs_habilitados or not _en_render) else None,
+    openapi_url="/openapi.json" if (_docs_habilitados or not _en_render) else None,
+)
 app.title = "integra"
 app.version = "1"
 

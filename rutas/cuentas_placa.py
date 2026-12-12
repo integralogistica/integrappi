@@ -27,7 +27,7 @@ from datetime import datetime
 from typing import Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
@@ -40,6 +40,7 @@ from rutas.otros_costos import (
     CO_A_REGIONAL,
     REGIONAL_A_BODEGA,
     TIPOS_CUENTA,
+    _actor_desde_token,
     _ahora_utc,
     _hoy_colombia,
     _ip,
@@ -49,7 +50,14 @@ from rutas.otros_costos import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/cuentas-placa", tags=["Cuentas por Placa"])
+# (2026-12-11, auditoría) Identidad desde JWT (mismo ContextVar de otros_costos):
+# el `usuario=` del frontend se ignora — antes cualquiera suplantaba un ADMIN y
+# leía/escribía datos bancarios de conductores con solo saber su nombre.
+router = APIRouter(
+    prefix="/cuentas-placa",
+    tags=["Cuentas por Placa"],
+    dependencies=[Depends(_actor_desde_token)],
+)
 
 PERFILES_CUENTAS_PLACA = {"ADMIN", "OPERATIVO", "DESPACHADOR"}
 PERFILES_REGIONALES_CP = {"OPERATIVO", "DESPACHADOR"}   # scope fijo a SU regional

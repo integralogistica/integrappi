@@ -82,6 +82,11 @@ def _cliente(router):
 
 CUENTA_PADRINO = {"_id": ObjectId(), "usuario": "PADRINO JUAN", "nombre": "Padrino Juan", "perfil": "PADRINO"}
 CUENTA_SEGURIDAD = {"_id": ObjectId(), "usuario": "DIANA SEGURIDAD", "nombre": "Diana Seguridad", "perfil": "SEGURIDAD"}
+# (2026-12-11) El CRUD de baseusuarios exige Bearer JWT + perfil ADMIN: los
+# tests de endpoints administrativos autentican con esta cuenta.
+CUENTA_ADMIN = {"_id": ObjectId(), "usuario": "ADMIN ROOT", "nombre": "Admin Root",
+                "perfil": "ADMIN", "regional": "TODOS", "correo": "root@test.com",
+                "clientes": ["KABI"], "activo": True}
 
 
 class PerfilDisponibleTests(unittest.TestCase):
@@ -454,31 +459,66 @@ class PerfilesAdicionalesEndpointTests(unittest.TestCase):
     def setUp(self):
         self.client = _cliente(baseusuarios.ruta_baseusuarios)
 
+    @staticmethod
+    def _auth(cuenta):
+        return {"Authorization": f"Bearer {baseusuarios._crear_token_baseusuario(cuenta)}"}
+
     def test_patch_asigna_y_normaliza(self):
-        cuentas = FakeColeccion([dict(CUENTA_OPERATIVO_SIMPLE)])
+        cuentas = FakeColeccion([dict(CUENTA_ADMIN), dict(CUENTA_OPERATIVO_SIMPLE)])
         with patch.object(baseusuarios, "coleccion_usuarios", cuentas):
             r = self.client.patch(
                 f"/baseusuarios/{CUENTA_OPERATIVO_SIMPLE['_id']}/perfiles-adicionales",
-                json={"perfiles_adicionales": ["padrino"]})
+                json={"perfiles_adicionales": ["padrino"]},
+                headers=self._auth(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["perfiles_adicionales"], ["PADRINO"])
-        self.assertEqual(cuentas.documents[0]["perfiles_adicionales"], ["PADRINO"])
+        Pedro = next(d for d in cuentas.documents if d["usuario"] == "PEDRO OPERATIVO")
+        self.assertEqual(Pedro["perfiles_adicionales"], ["PADRINO"])
 
     def test_patch_sobre_seguridad_se_colapsa(self):
-        cuentas = FakeColeccion([dict(CUENTA_SEGURIDAD)])
+        cuentas = FakeColeccion([dict(CUENTA_ADMIN), dict(CUENTA_SEGURIDAD)])
         with patch.object(baseusuarios, "coleccion_usuarios", cuentas):
             r = self.client.patch(
                 f"/baseusuarios/{CUENTA_SEGURIDAD['_id']}/perfiles-adicionales",
-                json={"perfiles_adicionales": ["PADRINO"]})
+                json={"perfiles_adicionales": ["PADRINO"]},
+                headers=self._auth(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["perfiles_adicionales"], [])
 
     def test_patch_404_si_no_existe(self):
-        with patch.object(baseusuarios, "coleccion_usuarios", FakeColeccion([])):
+        with patch.object(baseusuarios, "coleccion_usuarios", FakeColeccion([dict(CUENTA_ADMIN)])):
             r = self.client.patch(
                 f"/baseusuarios/{ObjectId()}/perfiles-adicionales",
-                json={"perfiles_adicionales": ["PADRINO"]})
+                json={"perfiles_adicionales": ["PADRINO"]},
+                headers=self._auth(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 404)
+
+    # ── (2026-12-11) Guard ADMIN del CRUD: sin token → 401; token sin ADMIN → 403
+    def test_patch_sin_token_rechazado(self):
+        with patch.object(baseusuarios, "coleccion_usuarios", FakeColeccion([dict(CUENTA_ADMIN)])):
+            r = self.client.patch(
+                f"/baseusuarios/{CUENTA_ADMIN['_id']}/perfiles-adicionales",
+                json={"perfiles_adicionales": ["padrino"]})
+        self.assertEqual(r.status_code, 401)
+
+    def test_patch_con_token_no_admin_rechazado(self):
+        cuentas = FakeColeccion([dict(CUENTA_ADMIN), dict(CUENTA_OPERATIVO_SIMPLE)])
+        with patch.object(baseusuarios, "coleccion_usuarios", cuentas):
+            r = self.client.patch(
+                f"/baseusuarios/{CUENTA_ADMIN['_id']}/perfiles-adicionales",
+                json={"perfiles_adicionales": ["padrino"]},
+                headers=self._auth(CUENTA_OPERATIVO_SIMPLE))
+        self.assertEqual(r.status_code, 403)
+
+    def test_creacion_de_admin_sin_token_rechazada(self):
+        """La puerta trasera crítica: antes cualquiera podía POST / y crear
+        una cuenta ADMIN sin estar autenticado."""
+        with patch.object(baseusuarios, "coleccion_usuarios", FakeColeccion([dict(CUENTA_ADMIN)])):
+            r = self.client.post("/baseusuarios/", json={
+                "nombre": "ATACANTE", "usuario": "ATACANTE", "clave": "x123456",
+                "perfil": "ADMIN", "regional": "TODOS",
+            })
+        self.assertEqual(r.status_code, 401)
 
 
 class LoginAdicionalTests(unittest.TestCase):

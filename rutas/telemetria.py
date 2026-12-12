@@ -21,10 +21,11 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from bd.bd_cliente import bd_cliente
+from rutas.baseusuarios import obtener_baseusuario_actual
 from rutas.otros_costos import (
     _resolver_usuario,
     _requiere,
@@ -171,7 +172,10 @@ async def registrar_evento(ev: EventoBeacon, request: Request):
 # ── Resumen para la página interna (solo ADMIN) ───────────────────────────────
 @router.get("/resumen")
 async def resumen(
-    usuario: str = Query(..., description="Usuario ADMIN que consulta (cookie)"),
+    # (2026-12-11) Identidad desde JWT (antes `usuario=` declarado por el
+    # cliente: cualquiera que supiera un nombre ADMIN veía toda la telemetría).
+    actual: dict = Depends(obtener_baseusuario_actual),
+    usuario: str = Query(None, description="(legacy, ignorado)"),
     cliente_id: Optional[str] = Query(None, description="Filtro por portal (opcional)"),
     modulo: Optional[str] = Query(
         None, description="Filtro por módulo de la app (2026-11-25, telemetría general)"
@@ -193,7 +197,13 @@ async def resumen(
         ),
     ),
 ):
-    info = _resolver_usuario(usuario)
+    info = {
+        "usuario": actual["usuario"],
+        "perfil": str(actual.get("perfil", "")).upper(),
+        "regional": actual.get("regional", ""),
+        "nombre": actual.get("nombre", ""),
+        "id": actual["id"],
+    }
     _requiere(info, {"ADMIN"}, "ver la telemetría del portal")
 
     hoy = _hoy_colombia().strftime("%Y-%m-%d")

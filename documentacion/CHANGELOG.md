@@ -2,6 +2,57 @@
 
 Todos los cambios notables del proyecto se documentan en este archivo.
 
+## [2026-12-11] - Fortalecimiento de seguridad: JWT en CRUD, reset robusto y routers operativos con token
+
+### 🔐 Contexto — auditoría de seguridad
+Auditoría defensiva del backend y frontend: los módulos `fin_*` y `seguridad_estudios` estaban bien protegidos (JWT + RBAC), pero el resto de la API operativa autenticaba por **afirmación del cliente** (el parámetro `usuario=` que enviaba el frontend). Tres rondas de remediación (todas en el MISMO deploy):
+
+### Ronda 1 — CRUD de usuarios y recuperación de contraseña
+- **CRUD `baseusuarios` con ADMIN**: nueva dependencia `_requiere_admin_baseusuarios` (JWT + perfil ADMIN) en los 13 endpoints administrativos (crear/editar/eliminar/listar/perfil/activo/clientes/…). **Cierra la auto-elevación a ADMIN**: antes `POST /baseusuarios/` era público y aceptaba perfil ADMIN. Quedan públicos a propósito: `/perfiles-meta`, `/perfiles-disponibles`, `/despachadores` (los usa TablaPedidos), logins, token y recuperación.
+- **Reset de contraseña rehecho** (modelo de `seguridad_estudios`): código de **6 dígitos con `secrets`** (antes 4 con `random`), guardado **solo como hash bcrypt** (`recovery_code_hash`), **expira 15 min**, **5 intentos** por código (`$inc` atómico por fallo) y **cooldown 60 s** de re-emisión. El campo legacy `recovery_code` en claro queda automáticamente inválido. Nueva clave: mínimo 6 caracteres. Los códigos legacy de 4 dígitos enviados antes del deploy dejan de validar (pedir uno nuevo).
+- **FIX regex**: `loginseguridad` y `/recuperar/*` ahora escapan el correo con `re.escape` (enumeración/ReDoS).
+- **`aut2.py`** (colección legacy `usuarios`, portal propietarios): `GET/PUT/DELETE /usuarios/{id}` solo la cuenta PROPIA (antes cualquier token cambiaba la clave de cualquier propietario); `bd/models/usuario.py` ya no devuelve el hash de la clave en las respuestas.
+
+### Ronda 2 — cierre de superficies abiertas
+- **`/tusdatos` completo detrás de ADMIN** (dependencia de router): muere el proxy passthrough con credenciales Basic de la empresa (`ANY /proxy/{ruta}`), la emisión de API tokens (`POST /token`) y las consultas pagadas sin control. Los helpers internos (`_bajar_*_pdf`) no pasan por HTTP — `estudios_automaticos` intacto.
+- **`/debug/*`**: router ADMIN + `/ip` enmascara `usuario:clave@` del proxy + `/env` sin `value_preview` (revelaba valores cortos completos).
+- **`/docs`, `/redoc`, `/openapi.json` desactivados en Render** (`RENDER=true`): reactivar con `HABILITAR_DOCS=1` en el dashboard. Local sin cambios.
+- **`.dockerignore`**: entra `tok_tmp.txt` (JWT vivo), `respaldo_*.json` (PII), `tests/`, `TUSDATOS/`, `documentacion/`, `*.xlsx`; se **quitó la exclusión de `bd/`** (bomba: `main.py` importa `bd.bd_cliente`; sin el paquete la imagen no arranca).
+
+### Ronda 3 — routers operativos con identidad desde JWT
+- **Patrón ContextVar**: dependencia de ROUTER `_actor_desde_token` valida el Bearer y deja el actor en `_actor_oc`; `_resolver_usuario()` lee de ahí y **IGNORA el `usuario=` del cliente**. Fallback `_resolver_usuario_bd` solo para módulos aún no migrados (beacons de telemetría) y tests unitarios. Los cuerpos de los endpoints no se tocaron.
+- **Migrados**: `otros_costos.py` (router completo ~25 endpoints), `cuentas_placa.py` (reusa la dependencia; datos bancarios), `indicadores_cliente.py` (su propio ContextVar; **`consulta-guia` era ANÓNIMO antes**), `telemetria.py` SOLO `/resumen` (el beacon `/evento` queda abierto: fire-and-forget, no puede mandar headers).
+- **JWT de 20 min → 12 h** (`JWT_EXPIRE_MINUTES`, default 720): sin esto, exigir Bearer expulsaba a los operativos cada 20 min. La dependencia re-valida `activo` contra la BD en cada request.
+- **Frontend**: helper central `Funciones/ApiPedidos/http.ts` (`authHeaders`/`conAuth`/`crearApiAuth` con interceptor 401→login). Aplicado a `usuarios.tsx` (CRUD GestionUsuarios), `otrosCostos.tsx` + `cuentasPlaca.tsx` (instancia axios), `DashboardCliente` (fetchAuth×8), `PanelMisClientes`, `UsoAppP`, `UsoPortalKP`. `OlvidoClaveBaseUsuario`: placeholder 6 dígitos y mínimo 6 caracteres alineado con el backend.
+
+### 🧪 Tests
++20 nuevos (`test_tusdatos_guard.py`, `test_guard_routers_operativos.py` — incluida la prueba de que suplantar `usuario=ADMIN.X` con token de OPERATIVO devuelve perfil OPERATIVO —, suite de recuperación en `test_baseusuarios_auth.py`, guards en `test_padrino.py`); actualizados `test_telemetria_portal.py` y `test_monitor_ws.py` al flujo con token. **Suite: 1287 OK**. Build de Next.js OK.
+
+### ⚠️ Deploy y pendientes
+- **Deploy backend + frontend JUNTOS, obligatorio**: el backend nuevo rechaza sin Bearer los routers migrados; el frontend nuevo es inofensivo con backend viejo.
+- Tras el deploy, sesiones de más de 12 h piden re-login una vez.
+- **Rotación de secretos (manual, dashboard de cada proveedor)**: asumir comprometidos los del `.env` + clave GCS de `credenciales.json`. Para sacar esta última de la imagen: Render → Secret Files + `GOOGLE_APPLICATION_CREDENTIALS`, y entonces agregarla al `.dockerignore`.
+- **Ronda 4 pendiente**: `vehiculos.py` (mixto Torre+conductores), `conductores.py` (login-como, alta-seguridad), `citas_entrega`/`novedades_ot`/`apariencia` (fallback legacy), `sync_v3`, firma `X-Hub-Signature-256` del webhook WA, biometría, `disparar` estudios.
+
+---
+
+
+## [2026-12-11] - FINANCIERO entra a la Torre de Control con menú restringido
+
+### ✨ Cambio
+El perfil FINANCIERO aterriza tras el login en `/Modulos` (antes: pantalla de elección `/EleccionFinanciero`, ahora sin uso) y ve el mismo menú lateral que los perfiles multi-módulo, pero **restringido**: solo los grupos OTROS COSTOS y FINANZAS (más INDICADORES si tiene el perfil adicional VISUALIZADOR), sin ítems directos externos (RNDC, Vulcano, TMS…). También ve la pestaña lanzadora MÓDULOS en el resto de páginas. **Motivo**: darle admin en `fin.usuarios` no cambiaba el aterrizaje — el routing lo gobierna el perfil de `baseusuarios`, no el rol del módulo fin.
+
+### 🔧 Archivos
+- `Funciones/hogarPorPerfil.ts`: FINANCIERO fuera de `HOGAR_POR_PERFIL` (hogar `/Modulos`; deja de ser micro-portal).
+- `Funciones/menuModulos.ts`: `construirMenu()` restringe los grupos del FINANCIERO; `ind_mis` también visible para el perfil adicional VISUALIZADOR.
+- `Paginas/LoginUsuarios/index.tsx`: aterrizaje FINANCIERO → `/Modulos`; conserva `clientePedidosCookie=MEDICAL_CARE` (necesaria para Estado de Vehículos).
+- `Paginas/EleccionFinancieroP/index.tsx`: redirige siempre al hub (conservada por rollback).
+- `OtrosCostosP` / `HistoricoOtrosCostosP`: enlace «⬅ Inicio» del FINANCIERO → `/Modulos`.
+
+⚠️ Deploy **solo frontend**. Decisión deliberada: NO se le abrió el grupo PROGRAMACIÓN (expondría ítems del portal Medical Care cuyos guards solo miran la cookie de portal). El backend no cambió — los permisos fin se siguen revalidando contra `fin.usuarios` en cada request.
+
+---
+
 ## [2026-12-07] - Financiero: tabla de artículos invisible y plantilla de cargue sin token
 
 ### 🐛 Problema 1 — «Nueva requisición» sin campo de Artículos o servicios
