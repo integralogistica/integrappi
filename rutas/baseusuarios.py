@@ -737,10 +737,12 @@ PERFILES_META = [
     {"perfil": "CLIENTE_ESTUDIOS", "grupo": "SEGURIDAD", "etiqueta": "Empresa de estudios",
      "descripcion": "Empresa externa de estudios de seguridad: consulta los estudios publicados de su empresa.",
      "puede": ["Portal de estudios"]},
-    # ── SOLO NOTIFICACIONES ──
-    {"perfil": "CLIENTE_FMC", "grupo": "SOLO NOTIFICACIONES", "etiqueta": "Solo notificaciones",
-     "descripcion": "NO ingresa a la aplicación: solo recibe notificaciones WhatsApp de Medical Care. Se crea sin clave.",
-     "puede": ["Notificaciones WhatsApp"], "sin_acceso": True},
+    # ── CLIENTES ──
+    {"perfil": "CLIENTE_FMC", "grupo": "CLIENTES", "etiqueta": "Cliente Medical Care",
+     "descripcion": "Portal de pacientes Fresenius Medical Care: consulta y actualiza la tabla de pacientes "
+                    "y consulta las próximas fechas de entrega (la programación la define Integra). "
+                    "También recibe las notificaciones WhatsApp de Medical Care.",
+     "puede": ["Tabla de pacientes FMC (edita)", "Programación de entregas (consulta)"]},
     # ── ADMINISTRACIÓN ──
     {"perfil": "ADMIN", "grupo": "ADMINISTRACIÓN", "etiqueta": "Administrador",
      "descripcion": "Acceso total: gestión de usuarios, todos los módulos, aprobaciones y configuración.",

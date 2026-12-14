@@ -48,6 +48,7 @@ from rutas.disponibilidad import ruta_disponibilidad
 from rutas.conductores import ruta_conductores
 from rutas.otros_costos import router as ruta_otros_costos
 from rutas.cuentas_placa import router as ruta_cuentas_placa
+from rutas.fmc_pacientes import router as ruta_fmc_pacientes
 from rutas.novedades_ot import router as ruta_novedades_ot
 from rutas.citas_entrega import router as ruta_citas_entrega
 from rutas.telemetria import router as ruta_telemetria
@@ -263,6 +264,7 @@ app.include_router(ruta_disponibilidad)
 app.include_router(ruta_conductores)
 app.include_router(ruta_otros_costos)
 app.include_router(ruta_cuentas_placa)
+app.include_router(ruta_fmc_pacientes)
 app.include_router(ruta_novedades_ot)
 app.include_router(ruta_citas_entrega)
 app.include_router(ruta_telemetria)

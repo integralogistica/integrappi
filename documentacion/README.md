@@ -1125,6 +1125,22 @@ Unificados al look del portal Mis Indicadores en **~25 archivos**: componentes c
 
 ---
 
+### 14 Diciembre 2026 — Nuevo módulo: FMC Pacientes y Entregas (PostgreSQL, schema `fmc`)
+
+Herramienta nueva para Fresenius Medical Care — tabla de pacientes con programación de próximas fechas de entrega (~3 meses, con historial). **NO reusa Mongo** `pacientes_medical_care` (el mundo del cruce V3 queda intacto, sin uso). La información la actualiza el equipo Integra (programación) y también el cliente (datos del paciente), con trazabilidad completa.
+
+- **Tablas** en el PG existente, schema `fmc` (DDL **idempotente al primer request** — `CREATE ... IF NOT EXISTS` con flag+lock, patrón de los índices de `bd_postgres.py`; sin segunda instancia de Alembic. Pool **compartido** con `informe_guias_tms`):
+  - `fmc.pacientes`: campos del Excel del cliente (sede, nombre, **cédula UNIQUE llave**, direccion, divipola, departamento, municipio, poblacion, ruta, cedi, celular) + auditoría de creación/actualización. **Cédula inmutable** en edición (borrar+crear); **borrado lógico** (`activo=FALSE` — la FK de programación e historial no puede cascadearse).
+  - `fmc.programacion_entregas`: UNIQUE (cedula, fecha_entrega); estados PROGRAMADA/REPROGRAMADA/ENTREGADA/CANCELADA; el historial (fechas pasadas/canceladas) se conserva; mover una fecha queda auditado antes→después.
+  - `fmc.auditoria`: TODA escritura (de Integra y del cliente) con actor (`actor_origen` INTEGRA|CLIENTE), acción (creacion/edicion/eliminacion/carga_masiva), entidad, cédula y `detalle` JSONB (diff campo a campo, snapshot de lo borrado, resumen de cargas). El insert va en la MISMA transacción del cambio.
+- **Backend**: `bd/bd_fmc.py` (schema + `_diff_campos` puerto de historial_tarifas + `_registrar_auditoria`) y `rutas/fmc_pacientes.py` (prefix `/fmc/pacientes`, registrado en `main.py`). **Bearer** con `_actor_desde_token` de otros_costos (patrón cuentas_placa). Permisos: lectura + CRUD pacientes + Excel = `ADMIN/OPERATIVO/CONTROL/COORDINADOR/ANALISTA/CLIENTE_FMC`; **programación y auditoría SOLO Integra** (`PERFILES_PROG`).
+- **Excel**: importar pacientes (upsert por cédula, fila a fila sin abortar, errores por fila; cédula repetida DENTRO del archivo = error de fila), importar programación (upsert cedula+fecha), plantillas descargables y export con columnas «Próxima entrega 1/2/3». Fechas tolerantes (DD/MM/AAAA, AAAA-MM-DD, datetime de Excel).
+- **Perfil CLIENTE_FMC ahora entra a la app**: `PERFILES_META` sin `sin_acceso` (grupo CLIENTES); GestionUsuarios le exige clave real. ⚠️ **Posdeploy**: rotar la clave de las cuentas CLIENTE_FMC existentes (creadas con la literal `SIN_ACCESO`).
+- Tests: `tests/test_fmc_pacientes.py` (22: diff, validaciones, parseo Excel, permisos con JWT real). E2E verificado contra PG real (25/25): schema creado y **vacío**.
+- **Deploy backend PRIMERO** (el front nuevo contra backend viejo da 404). Posdeploy: crear la cuenta CLIENTE_FMC del cliente e importar el Excel inicial.
+
+---
+
 ### 9 Diciembre 2026 — `valor_planeado_medical` (FMC) + gráficos uso-app responsive
 
 #### SolicitudVehiculos / HistoricoPedidos — campo `valor_planeado_medical`
