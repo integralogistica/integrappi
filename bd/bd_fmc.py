@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS fmc.pacientes (
     poblacion       VARCHAR(120) NOT NULL DEFAULT '',
     ruta            VARCHAR(60)  NOT NULL DEFAULT '',
     cedi            VARCHAR(30)  NOT NULL DEFAULT '',
-    celular         VARCHAR(20)  NOT NULL DEFAULT '',
+    celular         VARCHAR(60)  NOT NULL DEFAULT '',
     activo          BOOLEAN      NOT NULL DEFAULT TRUE,
     creado_por      VARCHAR(60)  NOT NULL DEFAULT '',
     creado_en       TIMESTAMPTZ  NOT NULL DEFAULT now(),
@@ -54,7 +54,6 @@ CREATE TABLE IF NOT EXISTS fmc.pacientes (
     CONSTRAINT uq_fmc_pacientes_cedula UNIQUE (cedula)
 );
 CREATE INDEX IF NOT EXISTS idx_fmc_pacientes_nombre ON fmc.pacientes (nombre);
-CREATE INDEX IF NOT EXISTS idx_fmc_pacientes_cedi   ON fmc.pacientes (cedi);
 
 CREATE TABLE IF NOT EXISTS fmc.programacion_entregas (
     id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -71,6 +70,24 @@ CREATE TABLE IF NOT EXISTS fmc.programacion_entregas (
 );
 CREATE INDEX IF NOT EXISTS idx_fmc_prog_fecha ON fmc.programacion_entregas (fecha_entrega);
 
+CREATE TABLE IF NOT EXISTS fmc.divipolas (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    divipola        VARCHAR(10)  NOT NULL,
+    municipio       VARCHAR(80)  NOT NULL DEFAULT '',
+    departamento    VARCHAR(80)  NOT NULL DEFAULT '',
+    poblacion       VARCHAR(120) NOT NULL DEFAULT '',
+    ruta            VARCHAR(60)  NOT NULL DEFAULT '',
+    cedi            VARCHAR(30)  NOT NULL DEFAULT '',
+    leadtime_urg    INT,
+    leadtime_frl    INT,
+    creado_por      VARCHAR(60)  NOT NULL DEFAULT '',
+    creado_en       TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    actualizado_por VARCHAR(60)  NOT NULL DEFAULT '',
+    actualizado_en  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_fmc_divipolas_divipola UNIQUE (divipola)
+);
+CREATE INDEX IF NOT EXISTS idx_fmc_divipolas_ruta ON fmc.divipolas (ruta);
+
 CREATE TABLE IF NOT EXISTS fmc.auditoria (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     fecha         TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -85,6 +102,21 @@ CREATE TABLE IF NOT EXISTS fmc.auditoria (
 );
 CREATE INDEX IF NOT EXISTS idx_fmc_aud_entidad_fecha ON fmc.auditoria (entidad, fecha DESC);
 CREATE INDEX IF NOT EXISTS idx_fmc_aud_cedula        ON fmc.auditoria (cedula, fecha DESC);
+
+-- (2026-12-14, tarde) La zona vive SOLO en fmc.divipolas (decisión del
+-- usuario: sin información doble): departamento/municipio/población/ruta/CEDI
+-- salen de `pacientes` y se consultan por la llave divipola (LEFT JOIN).
+-- Idempotente: en corridas nuevas las columnas ya no existen en el CREATE.
+ALTER TABLE fmc.pacientes DROP COLUMN IF EXISTS municipio;
+ALTER TABLE fmc.pacientes DROP COLUMN IF EXISTS departamento;
+ALTER TABLE fmc.pacientes DROP COLUMN IF EXISTS poblacion;
+ALTER TABLE fmc.pacientes DROP COLUMN IF EXISTS ruta;
+ALTER TABLE fmc.pacientes DROP COLUMN IF EXISTS cedi;
+
+-- (2026-12-14, tarde) El celular puede traer VARIOS números separados
+-- (ej: 3125443396-312447744 = 21+ caracteres): VARCHAR(20) reventaba.
+-- Además sede y celular son OPCIONALES (solo llegan cuando el paciente los tiene).
+ALTER TABLE fmc.pacientes ALTER COLUMN celular TYPE VARCHAR(60);
 """
 
 

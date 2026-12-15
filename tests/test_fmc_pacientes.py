@@ -140,6 +140,26 @@ class TestValidaciones(unittest.TestCase):
                          {"sede", "nombre", "cedula", "direccion", "divipola",
                           "departamento", "municipio", "poblacion", "ruta", "cedi", "celular"})
 
+    def test_divipola_valida_normaliza(self):
+        self.assertEqual(fmc_pacientes._validar_divipola(" 11.001 "), "11001")
+
+    def test_divipola_corta_o_sucia_rechazada(self):
+        with self.assertRaises(HTTPException) as ctx:
+            fmc_pacientes._validar_divipola("12")
+        self.assertEqual(ctx.exception.status_code, 422)
+        with self.assertRaises(HTTPException):
+            fmc_pacientes._validar_divipola("")
+
+    def test_leadtime(self):
+        self.assertEqual(fmc_pacientes._leadtime("3", "Leadtime URG"), 3)
+        self.assertEqual(fmc_pacientes._leadtime(2.0, "Leadtime URG"), 2)
+        self.assertIsNone(fmc_pacientes._leadtime("", "Leadtime URG"))
+        self.assertIsNone(fmc_pacientes._leadtime(None, "Leadtime URG"))
+        with self.assertRaises(HTTPException):
+            fmc_pacientes._leadtime("-1", "Leadtime URG")
+        with self.assertRaises(HTTPException):
+            fmc_pacientes._leadtime("mañana", "Leadtime URG")
+
     def test_sets_de_permisos(self):
         # El cliente entra al módulo pero NO a la programación ni a la auditoría.
         self.assertIn("CLIENTE_FMC", fmc_pacientes.PERFILES_FMC)

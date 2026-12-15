@@ -2,6 +2,32 @@
 
 Todos los cambios notables del proyecto se documentan en este archivo.
 
+## [2026-12-15] - «Empresa Satelital» pasa de texto libre a select con catálogo + «Otra»
+
+- **Ficha del vehículo** (`integrapp-next/src/Componentes/Datos/index.tsx`): el campo `vehEmpresaSat` ahora es un **select con catálogo** (SATRACK, SIMÓN MOVILIDAD, DETEKTOR, GEOTAB — los proveedores con más flota en la base) y opción **«Otra»** que despliega texto libre — reutiliza el componente `SelectConOtra` existente (mismo patrón que EPS/ARL). Cierra la fuente de los 424 typos de SATRACK corregidos hoy.
+- Comportamiento: un valor histórico fuera del catálogo se muestra solo en modo «Otra» (editable, no se pierde); lo digitado se guarda tal cual, sin prefijos.
+- Sin cambios de backend: el campo sigue siendo un string en Mongo.
+- Deploy: SOLO frontend.
+
+---
+
+## [2026-12-15] - Normalización de `vehEmpresaSat` en producción (SATRACK)
+
+- El campo de empresa satelital de la colección `vehiculos` tenía ~30 typos de SATRACK (SATRAK ×132, SATRAC ×20, SATRA ×5, SATRAKC ×6, STRACK ×7, WWW.SATRACK.COM ×4, razones sociales completas, espacios finales…). **415 vehículos corregidos a `SATRACK`** con `scripts/normalizar_empresa_satelital.py` (dry-run por defecto, `--aplicar` ejecuta; comparación `strip().upper()`; verificación final automática). Segunda tanda tras re-ver el Excel: SACTRACK ×4, SACTRAK ×2, SACTRACH/SALTRCK/SALTTRAKC ×1 → **+9 vehículos** (respaldo `vehEmpresaSat_20261215_092635.json`); SATRACK queda en 926.
+- Respaldo reversible en `scripts/backups/vehEmpresaSat_20261215_092203.json` ({placa: valor_anterior} × 415).
+- Las demás empresas (SIMÓN ×42, DETEKTOR ×12, GEOTAB, RASTRACK, etc.) quedaron intactas por diseño. Hallazgo al margen: el campo también contiene URLs, teléfonos, "NO", "FAW 360"… — suciedad que no se tocó en esta pasada.
+- Los nuevos SATRACK ya salen unificados en el Excel detallado (columnas satelitales de hoy).
+
+---
+
+## [2026-12-15] - Excel detallado de vehículos: columnas satelitales
+
+- **`GET /vehiculos/exportar-excel`** (`integrappi/rutas/vehiculos.py`): 3 columnas nuevas en la sección del vehículo, tras «Vence SOAT» — **Empresa satelital, Usuario satelital, Clave satelital** (`vehEmpresaSat`/`vehUsuarioSat`/`vehClaveSat`). Decisión del usuario a pesar de la advertencia: es una credencial de monitoreo que viaja en el adjunto — mismo trato de PII por diseño que las cédulas completas (documento interno de Seguridad); distribución bajo responsabilidad de quien lo descarga.
+- Test: `test_exportar_excel` de `tests/test_estudios_automaticos.py` afirma las columnas y el contenido.
+- Deploy: SOLO backend.
+
+---
+
 ## [2026-12-11] - Fortalecimiento de seguridad: JWT en CRUD, reset robusto y routers operativos con token
 
 ### 🔐 Contexto — auditoría de seguridad

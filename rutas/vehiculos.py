@@ -4536,6 +4536,11 @@ def exportar_excel_vehiculos():
         ("Veh. SOAT aseguradora", lambda d: _v(d, "vehAseguradoraSoat")),
         ("Veh. Póliza SOAT", lambda d: _v(d, "vehPolizaSoat")),
         ("Veh. Vence SOAT", lambda d: _fecha(d.get("vehVencimientoSoat"))),
+        # Satelital (credenciales de monitoreo: documento interno, mismo
+        # trato de PII por diseño que las cédulas completas).
+        ("Veh. Empresa satelital", lambda d: _v(d, "vehEmpresaSat")),
+        ("Veh. Usuario satelital", lambda d: _v(d, "vehUsuarioSat")),
+        ("Veh. Clave satelital", lambda d: _v(d, "vehClaveSat")),
         # (2026-10-20) Remolque: la columna leía campos inexistentes
         # (remolqueMarca/remMarca — siempre vacía); ahora muestra la placa y
         # los datos nuevos de la tarjeta de propiedad (VIN, PBV máximo).

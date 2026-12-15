@@ -965,7 +965,9 @@ class EndpointEstudiosTests(unittest.TestCase):
                                condCedulaCiudadaria="1020304050",
                                condNombres="JUAN", estudiosVigencia={
                                    "desde": datetime(2026, 9, 28),
-                                   "vence": datetime(2027, 9, 28)}),
+                                   "vence": datetime(2027, 9, 28)},
+                               vehEmpresaSat="MAYASOFT", vehUsuarioSat="user1",
+                               vehClaveSat="secreto"),
             vehiculo_completo(placa="ZZZ999", estadoIntegra="registro_incompleto"),
         ])
         cliente = cliente_de_prueba()
@@ -983,6 +985,13 @@ class EndpointEstudiosTests(unittest.TestCase):
         self.assertIn("Placa", cabeceras)
         self.assertIn("Cond. Cédula", cabeceras)
         self.assertIn("Estudios vigencia vence", cabeceras)
+        # Satelital (2026-12-15): empresa/usuario/clave en el detallado.
+        self.assertIn("Veh. Empresa satelital", cabeceras)
+        self.assertIn("Veh. Clave satelital", cabeceras)
+        fila = {cabeceras[i]: ws.cell(row=2, column=i + 1).value
+                for i in range(len(cabeceras))}
+        self.assertEqual(fila["Veh. Empresa satelital"], "MAYASOFT")
+        self.assertEqual(fila["Veh. Clave satelital"], "secreto")
         self.assertEqual(ws.max_row, 3)  # cabecera + 2 vehículos
         placas = [ws.cell(row=i, column=1).value for i in (2, 3)]
         self.assertEqual(placas, ["AAA111", "ZZZ999"])  # ordenadas
