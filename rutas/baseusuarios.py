@@ -275,6 +275,26 @@ def _buscar_baseusuario_activo(usuario: str, clave: str):
     return encontrado
 
 
+def _requerir_correo_unico(correo: Optional[str], excluir_id=None) -> None:
+    """(2026-12-15) El login es por CORREO (case-insensitive): dos cuentas con
+    el mismo correo hacen el login ambiguo (el primero activo gana y el resto
+    queda inaccesible). Bloquea asignar un correo que ya pertenezca a OTRO
+    usuario. Correo vacío/None no se valida (cuentas solo-notificaciones)."""
+    valor = (correo or "").strip()
+    if not valor:
+        return
+    query: dict = {
+        "correo": {"$regex": f"^{re.escape(valor.lower())}$", "$options": "i"},
+    }
+    if excluir_id is not None:
+        query["_id"] = {"$ne": excluir_id}
+    if coleccion_usuarios.find_one(query, {"_id": 1}):
+        raise HTTPException(
+            status_code=400,
+            detail=f"El correo {valor} ya está en uso por otro usuario. El ingreso a la aplicación es por correo: debe ser único.",
+        )
+
+
 def _crear_token_baseusuario(usuario: dict) -> str:
     ahora = datetime.now(timezone.utc)
     payload = {
@@ -634,6 +654,8 @@ async def recuperar_base_confirmar(data: ConfirmarBaseInput):
 async def crear_baseusuario(data: BaseUsuario, admin: dict = Depends(_requiere_admin_baseusuarios)):
     if coleccion_usuarios.find_one({"usuario": data.usuario.upper()}):
         raise HTTPException(status_code=400, detail="El usuario ya existe")
+    # (2026-12-15) El correo también debe ser único: es la llave del login.
+    _requerir_correo_unico(data.correo)
 
     # (2026-10-29) Asignación por NIT (catálogo clientes_siscore): si viene,
     # valida y DERIVA los portales clásicos (los perfiles externos no reciben).
@@ -801,6 +823,9 @@ async def actualizar_baseusuario(usuario_id: str, data: BaseUsuario, admin: dict
         
     # (2026-10-29) clientes_siscore: solo se toca si viene explícito (el PUT
     # completo no debe borrar la asignación de un form que no la envía).
+    # (2026-12-15) El correo no puede quedar repetido en otra cuenta (login
+    # por correo); se excluye el propio documento de la verificación.
+    _requerir_correo_unico(data.correo, excluir_id=oid)
     perfil_actualiza = data.perfil.upper()
     nits = _normalizar_clientes_siscore(data.clientes_siscore) if data.clientes_siscore is not None else None
     if perfil_actualiza in ("CLIENTE_FMC", "CLIENTE"):
@@ -955,6 +980,10 @@ async def actualizar_datos_usuario(id: str, data: ActualizarDatosInput, admin: d
         oid = ObjectId(id)
     except Exception:
         raise HTTPException(status_code=400, detail="ID inválido")
+
+    # (2026-12-15) El correo no puede quedar repetido en otra cuenta (login
+    # por correo); se excluye el propio documento de la verificación.
+    _requerir_correo_unico(data.correo, excluir_id=oid)
 
     actualiza: dict = {
         "nombre":   data.nombre.strip().upper(),

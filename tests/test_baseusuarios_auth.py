@@ -234,5 +234,58 @@ class RecuperacionClaveTests(unittest.TestCase):
             self.doc.pop("recovery_solicitado_en", None)  # saltar cooldown
 
 
+class FakeColeccionCorreos(FakeCollection):
+    """Extiende el fake para queries de unicidad de correo con `_id: {$ne}`."""
+
+    def find_one(self, query, *args, **kwargs):
+        for doc in self.documents:
+            if "correo" in query and _matchea_correo(
+                query["correo"].get("$regex", ""), doc.get("correo") or ""
+            ):
+                ne = query.get("_id", {}).get("$ne")
+                if ne is None or doc["_id"] != ne:
+                    return doc
+        return None
+
+
+class CorreoUnicoTests(unittest.TestCase):
+    """(2026-12-15) El login es por correo: dos cuentas con el mismo correo
+    hacen el login ambiguo. `_requerir_correo_unico` lo bloquea (case-
+    insensitive, igual que el login), permitiendo el correo vacío."""
+
+    def setUp(self):
+        self.existente = {
+            "_id": ObjectId(),
+            "usuario": "EXISTENTE",
+            "correo": "EXISTENTE@EXAMPLE.COM",
+            "perfil": "OPERATIVO",
+        }
+
+    def _check(self, correo, excluir_id=None):
+        with patch.object(baseusuarios, "coleccion_usuarios", FakeColeccionCorreos(self.existente)):
+            baseusuarios._requerir_correo_unico(correo, excluir_id=excluir_id)
+
+    def test_correo_identico_rechazado(self):
+        with self.assertRaises(Exception) as ctx:
+            self._check("existente@example.com")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_correo_con_otro_casing_rechazado(self):
+        # El login compara case-insensitive: la unicidad también.
+        with self.assertRaises(Exception):
+            self._check("  Existente@Example.com  ")
+
+    def test_correo_nuevo_pasa(self):
+        self._check("nuevo@example.com")  # no lanza
+
+    def test_correo_propio_pasa_con_excluir(self):
+        # Editar un usuario sin cambiar su correo no debe bloquearse.
+        self._check("existente@example.com", excluir_id=self.existente["_id"])
+
+    def test_correo_vacio_no_se_valida(self):
+        self._check(None)
+        self._check("   ")
+
+
 if __name__ == "__main__":
     unittest.main()

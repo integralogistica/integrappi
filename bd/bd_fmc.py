@@ -117,6 +117,16 @@ ALTER TABLE fmc.pacientes DROP COLUMN IF EXISTS cedi;
 -- (ej: 3125443396-312447744 = 21+ caracteres): VARCHAR(20) reventaba.
 -- Además sede y celular son OPCIONALES (solo llegan cuando el paciente los tiene).
 ALTER TABLE fmc.pacientes ALTER COLUMN celular TYPE VARCHAR(60);
+
+-- (2026-12-15) Planeación de Entregas: tope de pacientes por día y por CEDI
+-- (0 = sin tope definido, no alerta). Se edita solo desde /fmc/planeacion/topes.
+CREATE TABLE IF NOT EXISTS fmc.topes_cedi (
+    cedi            VARCHAR(30)  NOT NULL,
+    tope            INT          NOT NULL DEFAULT 0 CHECK (tope >= 0),
+    actualizado_por VARCHAR(60)  NOT NULL DEFAULT '',
+    actualizado_en  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT pk_fmc_topes_cedi PRIMARY KEY (cedi)
+);
 """
 
 

@@ -1398,3 +1398,22 @@ Auditoría defensiva completa (backend + frontend). Los módulos `fin_*` y `segu
 - **JWT 20 min → 12 h** (`JWT_EXPIRE_MINUTES` default 720); la dependencia re-valida `activo` en BD en cada request.
 
 **Tests**: +20 (incl. suplantación `usuario=ADMIN.X` con token OPERATIVO → perfil OPERATIVO); suite **1287 OK**. **Deploy backend + frontend JUNTOS (obligatorio)**. Pendiente: rotar secrets (provisos comprometidos) y ronda 4 (`vehiculos`, `conductores`, `citas_entrega`/`novedades_ot`/`apariencia`, `sync_v3`, firma webhook WA, biometría).
+
+## Actualizaciones Recientes (2026-12-15)
+
+### Nuevo router: FMC Planeación de Entregas (`/fmc/planeacion`) — tablero por CEDI, mover entregas y generar el mes siguiente
+
+Herramienta para que el equipo Integra equilibre la carga de entregas FMC por día y por CEDI (continúa el módulo `fmc` del 2026-12-14). Router **propio** `rutas/fmc_planeacion.py` (prefix `/fmc/planeacion`, tag «FMC Planeación», `Depends(_actor_desde_token)`) — separado de `fmc_pacientes.py` para no pelear con su catch-all `GET /{cedula}`. **Solo `PERFILES_PROG`** (importado de fmc_pacientes: CLIENTE_FMC → 403 en todo).
+
+**Endpoints** (5):
+- `GET /tablero?mes=AAAA-MM&cedi=` — el mes COMPLETO (todos los días, fines de semana con 0) con conteos por día/CEDI y el detalle de pacientes (`id, cedula, nombre, ruta, cedi, estado, nota`; zona vía `JOIN pacientes LEFT JOIN divipolas`, sin catálogo agrupa `SIN CEDI`), más `topes` y `festivos` del mes. Una sola query alimenta gráficos + calendario + avisos del drag. Excluye `estado='CANCELADA'`. 422 si el mes no es `AAAA-MM` (vacío = mes actual).
+- `GET /topes` / `PUT /topes {cedi, tope}` — tope de pacientes/día por CEDI en tabla nueva **`fmc.topes_cedi`** (DDL idempotente anexado a `_DDL_FMC`; `0 = sin tope`). El tope es **advertencia, NO bloqueo** (la decisión sigue siendo de la persona). Auditoría `edicion` con `origen: "topes"`.
+- `POST /mover {id, fecha_nueva}` — mueve UNA entrega (drag & drop del tablero): colisión UNIQUE(cedula,fecha) → **409**; estado → REPROGRAMADA (salvo ENTREGADA, que no se mueve); nota prefijada `Movido en planeación: DD/MM → DD/MM.`; auditoría `edicion` con diff + `origen: "planeacion"`; y **después** recomputa el conteo del CEDI destino y devuelve `advertencia` (200) si supera el tope («Atención: FUNZA queda con 41 pacientes el 2027-01-06 (tope 40)…») — el CEDI se muestra POR NOMBRE (`_nombre_cedi`: CO04→BARRANQUILLA… CO09→MEDELLIN).
+- `POST /generar-mes {mes_base, aplicar, nota}` — crea las entregas del mes siguiente: **mismo día del mes**, recortado a fin de mes si hace falta (31/ene→28/feb), y si cae **domingo o festivo colombiano** → siguiente día despachable (puede cruzar de mes: 28/feb domingo → 01/mar). **SÁBADOS SÍ se despachan** (decisión del usuario; si cambia, solo se toca `_es_despachable`). `aplicar=false` = **dry-run** (lista `a_crear` con `motivo` por fecha corrida/recortada + `omitidas` por ya existir/paciente inactivo + resumen); `aplicar=true` inserta con `execute_values` + `ON CONFLICT (cedula, fecha_entrega) DO NOTHING RETURNING cedula` (contar las RETURNING = creadas reales) y audita `carga_masiva` con `origen: "generar_mes"`.
+- La **semilla del mes** (Excel cédula + fecha DD/MM/AAAA) NO se duplica: entra por el `POST /fmc/pacientes/programacion/importar-excel` existente.
+
+**Festivos reutilizados** de `rutas/indicadores_cliente.py` (`_festivos_colombia`, dinámicos por año con caché). ⚠️ NO usar `_es_habil` de ahí (excluye sábados): helper propio `_es_despachable` (solo domingos+festivos). Funciones puras testables: `_es_despachable`, `_siguiente_dia_despachable`, `_fecha_siguiente_mes` (devuelve `(fecha, motivo)`, el motivo alimenta el dry-run), `_festivos_rango` (dic→ene cruza año).
+
+**Registro**: `from rutas.fmc_planeacion import router as ruta_fmc_planeacion` + `app.include_router(ruta_fmc_planeacion)` en `main.py` (justo después de fmc_pacientes).
+
+**Tests**: `tests/test_fmc_planeacion.py` (20): fechas puras (sábado NO corre, domingo→lunes, festivo, Viernes Santo, 31/ene→28/feb domingo→01/mar, cruce de año), `_parsear_mes` 422, permisos 401/403 (CLIENTE_FMC en los 5 endpoints), 409 colisión, 404, misma fecha sin cambios, forma del tablero (agrupación por día/CEDI + `SIN CEDI` + festivos) con cursor de COLA (`CursorCola`: cada fetchone/fetchall consume el siguiente resultado inyectado). **Deploy backend PRIMERO**. Posdeploy: E2E con datos marcados (`E2E`) — ⚠️ el PG de Render tiene datos REALES.

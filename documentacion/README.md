@@ -1125,6 +1125,21 @@ Unificados al look del portal Mis Indicadores en **~25 archivos**: componentes c
 
 ---
 
+### 15 Diciembre 2026 — Nuevo módulo: Planeación de Entregas FMC (`/FmcPlaneacion`)
+
+Herramienta para que el equipo Integra **equilibre la carga de entregas FMC por día y por CEDI** (continúa el módulo `fmc` del 14-dic). Solo perfiles internos (CLIENTE_FMC → 403). Ver detalle técnico en `integrappi/README.md` y `integrapp-next/README.md` (2026-12-15).
+
+- **Tablero mensual** (`GET /fmc/planeacion/tablero?mes=AAAA-MM&cedi=`): todos los días del mes con conteos por CEDI + detalle de pacientes con su RUTA (JOIN al catálogo `fmc.divipolas`; sin catálogo agrupa `SIN CEDI`), topes y festivos. Router propio `rutas/fmc_planeacion.py` (no vive en fmc_pacientes.py por el catch-all `GET /{cedula}`).
+- **Gráficos por CEDI ampliables** (recharts): mini-gráficos con barra **apilada por RUTA** (un color por ruta — se ve cuántas rutas se atienden cada día) y modal ampliado con leyenda, línea del tope y clic en barra → pacientes del día (resalta el día en el calendario).
+- **Drag & drop** (HTML5 nativo, sin dependencia nueva): chips de paciente coloreados por ruta que se arrastran entre días del calendario. Confirmaciones si el destino es domingo/festivo o está sobre el tope; colisión de fecha → 409 y el chip vuelve. Auditoría `edicion` con `origen: "planeacion"` y nota «Movido en planeación: DD/MM → DD/MM».
+- **Topes por CEDI** (tabla nueva `fmc.topes_cedi`): pacientes/día por CEDI, 0 = sin tope. **Advertencia, NO bloqueo**: días sobre el tope en rojo y Swal al soltar.
+- **Generar mes siguiente** (`POST /generar-mes`): mismo día del mes (recorte 31/ene→28/feb); si cae **domingo o festivo colombiano** → siguiente día despachable (puede caer en 01/mar). **SÁBADOS SÍ se despachan** (decisión del usuario; vive en una línea, `_es_despachable`). **Dry-run** revisable (fechas corridas con motivo, omitidas) → aplicar sin duplicar (`ON CONFLICT DO NOTHING`). Festivos reutilizados de `indicadores_cliente.py`.
+- **Semilla del mes**: el Excel del usuario (CEDULA + FECHA ENTREGA `DD/MM/AAAA` + NOTA opcional) entra por el importador de programación existente — sin endpoint nuevo.
+- **CEDIs POR NOMBRE y en orden fijo** (decisión del usuario): CO04→BARRANQUILLA…CO09→MEDELLIN (mapa de GestionPedidosV3P); orden FUNZA, BARRANQUILLA, CALI, MEDELLIN, BUCARAMANGA.
+- Menú: hijo `fmc_planeacion` bajo FMC en PROGRAMACIÓN. Tests backend `test_fmc_planeacion.py` (20). **Deploy backend PRIMERO**. Posdeploy: E2E con datos marcados `E2E` (⚠️ PG de Render con datos reales) y definir los topes reales por CEDI.
+
+---
+
 ### 14 Diciembre 2026 — Nuevo módulo: FMC Pacientes y Entregas (PostgreSQL, schema `fmc`)
 
 Herramienta nueva para Fresenius Medical Care — tabla de pacientes con programación de próximas fechas de entrega (~3 meses, con historial). **NO reusa Mongo** `pacientes_medical_care` (el mundo del cruce V3 queda intacto, sin uso). La información la actualiza el equipo Integra (programación) y también el cliente (datos del paciente), con trazabilidad completa.

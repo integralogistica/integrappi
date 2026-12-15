@@ -2415,7 +2415,10 @@ async def reenviar_verificacion(data: ReenviarVerificacionInput, background_task
     existe ni si ya está verificada (evita enumeración de correos).
     """
     correo_norm = (data.correo or "").strip()
-    patron = {"$regex": f"^{re.escape(correo_norm)}$", "$options": "i"}
+    # El patrón regex debe envolverse en el campo ({\"correo\": ...}): pasado
+    # directo como query Mongo lo rechaza («unknown top level operator: $regex»
+    # → 500) y el conductor nunca recibía el enlace (bug 2026-12-15).
+    patron = {"correo": {"$regex": f"^{re.escape(correo_norm)}$", "$options": "i"}}
     doc = coleccion_conductores.find_one(patron)
 
     if doc and not doc.get("correo_verificado", False):
