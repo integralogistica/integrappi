@@ -36,6 +36,8 @@ from pydantic import BaseModel
 
 from bd.bd_fmc import (
     _asegurar_schema_fmc,
+    _autoasignar_fecha_ruta,
+    _autoasignar_lote,
     _conexion,
     _diff_campos,
     _registrar_auditoria,
@@ -328,7 +330,12 @@ async def crear(req: PacienteRequest):
                 fila = dict(cur.fetchone())
                 _registrar_auditoria(cur, "creacion", "paciente", cedula, info,
                                      {"snapshot": _serializar_paciente(fila)})
+                # (2026-12-16) Al nacer, entra a su RUTA: día con MENOS pacientes
+                # (si la ruta se sirve varios días del mes, típicos urbanos). Si
+                # la ruta aún no tiene días, no se inventa nada (None).
+                fecha_auto = _autoasignar_fecha_ruta(cur, cedula, valores["divipola"], info)
         return {"mensaje": "Paciente creado",
+                "fecha_autoasignada": fecha_auto.isoformat() if fecha_auto else None,
                 "paciente": {**_serializar_paciente(fila),
                              "municipio": zona.get("municipio"), "departamento": zona.get("departamento"),
                              "poblacion": zona.get("poblacion"), "ruta": zona.get("ruta"),
@@ -650,6 +657,13 @@ async def importar_excel(archivo: UploadFile = File(...), usuario: str = Query("
                             """,
                             a_insertar,
                             page_size=500,
+                        )
+                        # (2026-12-16) Los NACIDOS entran a su ruta: día con menos
+                        # pacientes (batch, misma transacción).
+                        _autoasignar_lote(
+                            cur,
+                            [(ced, nuevo["divipola"]) for _, ced, nuevo, _ in validas if ced not in actuales],
+                            info,
                         )
                     if a_actualizar:
                         cols_p = ", ".join(f"{c} = v.{c}" for c in CAMPOS_PACIENTE)
@@ -1012,8 +1026,14 @@ async def programacion_importar_excel(archivo: UploadFile = File(...), usuario: 
     _asegurar_schema_fmc()
     info = _resolver_usuario(usuario)
     _requiere(info, PERFILES_PROG, "importar la programación de entregas")
+    return _importar_programacion_impl(await archivo.read(), archivo.filename or "", info)
 
-    contenido = await archivo.read()
+
+def _importar_programacion_impl(contenido: bytes, nombre_archivo: str, info: dict, origen: str = ""):
+    """Lógica del importador de programación, COMPARTIDA con la semilla de la
+    planeación (rutas/fmc_planeacion.py la llama con ``origen="semilla"`` y
+    permisos ADMIN/ANALISTA). Todo-o-nada; upsert batch con UN evento de
+    auditoría (``detalle.origen`` distingue qué flujo la llamó)."""
     if not contenido:
         raise HTTPException(status_code=422, detail="El archivo está vacío.")
     try:
@@ -1138,15 +1158,17 @@ async def programacion_importar_excel(archivo: UploadFile = File(...), usuario: 
                         "creadas": creadas,
                         "actualizadas": len(resultados) - creadas,
                         "errores": len(errores),
-                        "archivo": archivo.filename,
+                        "archivo": nombre_archivo,
                     }
                     if resultados:
-                        _registrar_auditoria(cur, "carga_masiva", "programacion", "", info,
-                                             {"resumen": resumen, "filas": [
-                                                 {"fila": r["fila"], "cedula": r["cedula"],
-                                                  "fecha": r["fecha"], "accion": r["accion"]}
-                                                 for r in resultados[:2000]
-                                             ]})
+                        detalle_aud = {"resumen": resumen, "filas": [
+                            {"fila": r["fila"], "cedula": r["cedula"],
+                             "fecha": r["fecha"], "accion": r["accion"]}
+                            for r in resultados[:2000]
+                        ]}
+                        if origen:
+                            detalle_aud["origen"] = origen
+                        _registrar_auditoria(cur, "carga_masiva", "programacion", "", info, detalle_aud)
         except HTTPException:
             raise
         except Exception:

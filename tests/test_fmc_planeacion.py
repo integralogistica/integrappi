@@ -40,8 +40,11 @@ FESTIVOS = fmc_planeacion._festivos_rango(2026, 2028)
 
 
 class TestFechaSiguienteMes(unittest.TestCase):
-    """Regla base: mismo día del mes; domingo/festivo → siguiente despachable
-    (SÁBADO SÍ se despacha); día recortado al último día del mes destino."""
+    """Regla base: mismo día del mes (o del ANCLA, que viaja inmune a los
+    recortes); domingo/festivo → siguiente despachable (SÁBADO SÍ se despacha)
+    PERO SIN CRUZAR de mes — si cruzaría, retrocede al último día hábil del
+    mes (2026-12-16, decisión del usuario); día recortado al último día del
+    mes destino."""
 
     def test_dia_normal_sin_ajuste(self):
         f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 1, 5), FESTIVOS)
@@ -55,10 +58,12 @@ class TestFechaSiguienteMes(unittest.TestCase):
         self.assertIsNone(motivo)
 
     def test_domingo_corre_a_lunes(self):
-        # 2027-02-07 es domingo → corre al lunes 2027-02-08.
+        # 2027-02-07 es domingo → corre al lunes 2027-02-08 (el corrido hacia
+        # adelante sigue siendo la regla mientras no cruce de mes).
         f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 1, 7), FESTIVOS)
         self.assertEqual(f, date(2027, 2, 8))
         self.assertIn("domingo", motivo)
+        self.assertNotIn("último día hábil", motivo)
 
     def test_festivo_corre_al_siguiente(self):
         # 2027-01-01 (Año Nuevo, viernes festivo): base 2026-12-01 cruza el año.
@@ -78,18 +83,58 @@ class TestFechaSiguienteMes(unittest.TestCase):
         self.assertEqual(f, date(2027, 4, 30))
         self.assertIn("recorte", motivo)
 
-    def test_recorte_que_cae_domingo_avanza_de_mes(self):
-        # 31/ene → 28/feb (recorte) y 2027-02-28 es DOMINGO → 01/mar (lunes).
+    def test_recorte_que_cae_domingo_NO_cruza_de_mes(self):
+        # (2026-12-16) 31/ene → 28/feb (recorte) y 2027-02-28 es DOMINGO: como
+        # el corrido saldría del mes, RETROCEDE al último hábil → 27/feb
+        # (sábado, despachable). Nunca 01/mar.
         f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 1, 31), FESTIVOS)
-        self.assertEqual(f, date(2027, 3, 1))
+        self.assertEqual(f, date(2027, 2, 27))
         self.assertIn("recorte", motivo)
         self.assertIn("domingo", motivo)
+        self.assertIn("último día hábil", motivo)
 
     def test_diciembre_cruza_anio(self):
         # 15/dic/2026 → 15/ene/2027 (viernes, no festivo).
         f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2026, 12, 15), FESTIVOS)
         self.assertEqual(f, date(2027, 1, 15))
         self.assertIsNone(motivo)
+
+    # ── Ancla preservada (2026-12-16): el día "ideal" viaja con la generación
+    #    y es inmune a los recortes de fin de mes. ────────────────────────────
+    def test_ancla_recuperada_el_mes_siguiente(self):
+        # Vivió 30/jun (recortado) pero su ancla ES 31: en julio vuelve al 31
+        # (2027-07-31, sábado despachable), sin motivo de recorte.
+        f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 6, 30), FESTIVOS, dia_ancla=31)
+        self.assertEqual(f, date(2027, 7, 31))
+        self.assertIsNone(motivo)
+
+    def test_ancla_recuperada_en_festivo_retrocede(self):
+        # Ancla 31 → 31/may/2027 es el LUNES de traslado del Corpus Christi
+        # (festivo Ley Emiliani): el corrido cruzaría a junio → retrocede al
+        # último hábil del mes, 29/may (sábado; 30 es domingo).
+        f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 4, 30), FESTIVOS, dia_ancla=31)
+        self.assertEqual(f, date(2027, 5, 29))
+        self.assertIn("festivo", motivo)
+        self.assertIn("último día hábil", motivo)
+
+    def test_ancla_desde_febrero_recortado(self):
+        # 28/feb con ancla 31 → marzo sí tiene 31 → 31/mar (miércoles).
+        f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 2, 28), FESTIVOS, dia_ancla=31)
+        self.assertEqual(f, date(2027, 3, 31))
+        self.assertIsNone(motivo)
+
+    def test_ancla_tambien_se_recorta_y_no_cruza(self):
+        # Ancla 31 → feb recorta a 28 (domingo 2027) → retrocede a 27/feb.
+        f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 1, 30), FESTIVOS, dia_ancla=31)
+        self.assertEqual(f, date(2027, 2, 27))
+        self.assertIn("recorte", motivo)
+        self.assertIn("último día hábil", motivo)
+
+    def test_sin_ancla_usa_el_dia_de_la_fecha(self):
+        # dia_ancla=None (filas de semilla): mismo comportamiento de siempre.
+        f, motivo = fmc_planeacion._fecha_siguiente_mes(date(2027, 3, 31), FESTIVOS, dia_ancla=None)
+        self.assertEqual(f, date(2027, 4, 30))
+        self.assertIn("recorte", motivo)
 
     def test_es_despachable(self):
         self.assertTrue(fmc_planeacion._es_despachable(date(2027, 2, 6), FESTIVOS))    # sábado
@@ -156,6 +201,10 @@ CUENTA_ADMIN = {"_id": ObjectId(), "usuario": "ADMIN.X", "perfil": "ADMIN",
                 "nombre": "Admin", "regional": "TODOS", "activo": True}
 CUENTA_FMC = {"_id": ObjectId(), "usuario": "FMC.Y", "perfil": "CLIENTE_FMC",
               "nombre": "Cliente FMC", "regional": "", "activo": True}
+CUENTA_OPERATIVO = {"_id": ObjectId(), "usuario": "OPR.Z", "perfil": "OPERATIVO",
+                    "nombre": "Operativo", "regional": "FUNZA", "activo": True}
+CUENTA_COORDINADOR = {"_id": ObjectId(), "usuario": "COO.W", "perfil": "COORDINADOR",
+                      "nombre": "Coordinador", "regional": "FUNZA", "activo": True}
 
 
 class TestRouterPlaneacion(unittest.TestCase):
@@ -164,7 +213,7 @@ class TestRouterPlaneacion(unittest.TestCase):
     def setUp(self):
         self._respaldo = baseusuarios.coleccion_usuarios
         baseusuarios.coleccion_usuarios = FakeColeccion(
-            [dict(CUENTA_ADMIN), dict(CUENTA_FMC)])
+            [dict(CUENTA_ADMIN), dict(CUENTA_FMC), dict(CUENTA_OPERATIVO), dict(CUENTA_COORDINADOR)])
         self._conn_backup = fmc_planeacion._conexion
         self._schema_backup = fmc_planeacion._asegurar_schema_fmc
         fmc_planeacion._asegurar_schema_fmc = lambda: None
@@ -187,16 +236,58 @@ class TestRouterPlaneacion(unittest.TestCase):
         r = self.client.get("/fmc/planeacion/tablero")
         self.assertEqual(r.status_code, 401)
 
-    def test_cliente_fmc_403_en_todo(self):
+    def test_cliente_fmc_ve_pero_no_edita(self):
+        # (2026-12-16) CLIENTE_FMC entra al tablero como VISUALIZADOR: ve el
+        # tablero y los topes, pero TODA escritura le da 403.
         h = self._headers(CUENTA_FMC)
-        self.assertEqual(self.client.get("/fmc/planeacion/tablero", headers=h).status_code, 403)
-        self.assertEqual(self.client.get("/fmc/planeacion/topes", headers=h).status_code, 403)
+        self._fakear(CursorCola(fetchall=[[], []]))
+        self.assertEqual(self.client.get("/fmc/planeacion/tablero", params={"mes": "2027-01"}, headers=h).status_code, 200)
+        self._fakear(CursorCola(fetchall=[[]]))
+        self.assertEqual(self.client.get("/fmc/planeacion/topes", params={"mes": "2027-01"}, headers=h).status_code, 200)
         self.assertEqual(
             self.client.put("/fmc/planeacion/topes", json={"cedi": "BOGOTA", "tope": 10}, headers=h).status_code, 403)
         self.assertEqual(
             self.client.post("/fmc/planeacion/mover", json={"id": 1, "fecha_nueva": "2027-01-05"}, headers=h).status_code, 403)
         self.assertEqual(
             self.client.post("/fmc/planeacion/generar-mes", json={"mes_base": "2027-01"}, headers=h).status_code, 403)
+
+    # ── Niveles (2026-12-16): OPERATIVO/CONTROL = visualizador; COORDINADOR
+    #    igual que ANALISTA; ADMIN todo. ──────────────────────────────────────
+    def test_operativo_ve_pero_no_edita(self):
+        h = self._headers(CUENTA_OPERATIVO)
+        # Ve el tablero (y de ahí exporta el Excel en el cliente).
+        self._fakear(CursorCola(fetchall=[[], []]))
+        self.assertEqual(self.client.get("/fmc/planeacion/tablero", params={"mes": "2027-01"}, headers=h).status_code, 200)
+        # Nada de escribir/generar.
+        self._fakear(CursorCola())
+        self.assertEqual(
+            self.client.put("/fmc/planeacion/topes", json={"cedi": "FUNZA", "tope": 10}, headers=h).status_code, 403)
+        self.assertEqual(
+            self.client.post("/fmc/planeacion/mover", json={"id": 1, "fecha_nueva": "2027-01-05"}, headers=h).status_code, 403)
+        self.assertEqual(
+            self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-06", "cantidad": 2},
+                             headers=h).status_code, 403)
+        self.assertEqual(
+            self.client.post("/fmc/planeacion/generar-mes", json={"mes_base": "2027-01"}, headers=h).status_code, 403)
+        self.assertEqual(
+            self.client.get("/fmc/planeacion/ultima-semilla", headers=h).status_code, 403)
+
+    def test_coordinador_igual_que_analista(self):
+        # Coordinador ve el tablero y puede subir la semilla (el POST mismo
+        # falla por el contenido, PERO pasa el permiso: 422 ≠ 403).
+        h = self._headers(CUENTA_COORDINADOR)
+        self._fakear(CursorCola(fetchall=[[], []]))
+        self.assertEqual(self.client.get("/fmc/planeacion/tablero", params={"mes": "2027-01"}, headers=h).status_code, 200)
+        self._fakear(CursorCola())
+        self.assertEqual(
+            self.client.post(
+                "/fmc/planeacion/importar-semilla",
+                files={"archivo": ("s.csv", b"x", "text/csv")},
+                headers=h).status_code, 422)   # pasó el 403 de permisos
+        self._fakear(CursorCola(fetchone=[None]))
+        self.assertEqual(
+            self.client.get("/fmc/planeacion/ultima-semilla", headers=h).status_code, 200)
 
     # ── Tablero ───────────────────────────────────────────────────────────────
     def test_tablero_forma_y_agrupacion(self):
@@ -205,13 +296,13 @@ class TestRouterPlaneacion(unittest.TestCase):
                 [   # query de programación del mes (ya con el COALESCE del SQL)
                     {"id": 1, "cedula": "12345678", "nombre": "María Pérez",
                      "fecha_entrega": date(2027, 1, 4), "estado": "PROGRAMADA", "nota": "",
-                     "ruta": "R1 NORTE", "cedi": "BOGOTA"},
+                     "ruta": "R1 NORTE", "cedi": "BOGOTA", "municipio": "BOGOTA"},
                     {"id": 2, "cedula": "87654321", "nombre": "José",
                      "fecha_entrega": date(2027, 1, 4), "estado": "PROGRAMADA", "nota": "",
-                     "ruta": None, "cedi": "SIN CEDI"},
+                     "ruta": None, "cedi": "SIN CEDI", "municipio": None},
                 ],
-                [   # topes
-                    {"cedi": "BOGOTA", "tope": 40},
+                [   # topes (2026-12-16: con mes; GEN = general heredable)
+                    {"cedi": "BOGOTA", "mes": "GEN", "tope": 40},
                 ],
             ],
         )
@@ -222,7 +313,7 @@ class TestRouterPlaneacion(unittest.TestCase):
         d = r.json()
         self.assertEqual(d["mes"], "2027-01")
         self.assertEqual(d["total_mes"], 2)
-        self.assertEqual(d["topes"], {"BOGOTA": 40})
+        self.assertEqual(d["topes"], {"BOGOTA": 40, "SIN CEDI": 0})
         self.assertIn("2027-01-01", d["festivos"])            # Año Nuevo
         self.assertEqual(len(d["dias"]), 31)                   # enero completo
         d4 = next(x for x in d["dias"] if x["fecha"] == "2027-01-04")
@@ -238,6 +329,33 @@ class TestRouterPlaneacion(unittest.TestCase):
         r = self.client.get("/fmc/planeacion/tablero",
                             params={"mes": "ene-2027"}, headers=self._headers(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 422)
+
+    def test_tablero_filtro_por_rutas(self):
+        # (2026-12-16) El dropdown se llena con las rutas del ALCANCE (ambas),
+        # pero el filtro deja ver solo la pedida.
+        cur = CursorCola(
+            fetchall=[
+                [
+                    {"id": 1, "cedula": "111", "nombre": "Ana", "fecha_entrega": date(2027, 1, 4),
+                     "estado": "PROGRAMADA", "nota": "", "ruta": "R1 NORTE", "cedi": "FUNZA", "municipio": "MOSQUERA"},
+                    {"id": 2, "cedula": "222", "nombre": "Beto", "fecha_entrega": date(2027, 1, 4),
+                     "estado": "PROGRAMADA", "nota": "", "ruta": "R2 SUR", "cedi": "FUNZA", "municipio": "FACA"},
+                    {"id": 3, "cedula": "333", "nombre": "Caro", "fecha_entrega": date(2027, 1, 5),
+                     "estado": "PROGRAMADA", "nota": "", "ruta": "R1 NORTE", "cedi": "FUNZA", "municipio": "MOSQUERA"},
+                ],
+                [{"cedi": "FUNZA", "mes": "GEN", "tope": 40}],
+            ],
+        )
+        self._fakear(cur)
+        r = self.client.get("/fmc/planeacion/tablero",
+                            params={"mes": "2027-01", "ruta": "R1 NORTE"},
+                            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual(d["rutas"], ["R1 NORTE", "R2 SUR"])   # alcance completo
+        self.assertEqual(d["total_mes"], 2)                    # solo R1
+        d5 = next(x for x in d["dias"] if x["fecha"] == "2027-01-05")
+        self.assertEqual(d5["total"], 1)
 
     # ── Mover ─────────────────────────────────────────────────────────────────
     def test_mover_colision_409(self):
@@ -271,7 +389,7 @@ class TestRouterPlaneacion(unittest.TestCase):
                              headers=self._headers(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 404)
 
-    # ── Topes ─────────────────────────────────────────────────────────────────
+    # ── Topes (por mes desde 2026-12-16: GEN = general heredable) ─────────────
     def test_tope_negativo_422(self):
         self._fakear(CursorCola())
         r = self.client.put("/fmc/planeacion/topes",
@@ -279,10 +397,169 @@ class TestRouterPlaneacion(unittest.TestCase):
                             headers=self._headers(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 422)
 
+    def test_tope_mes_malformado_422(self):
+        self._fakear(CursorCola())
+        r = self.client.put("/fmc/planeacion/topes",
+                            json={"cedi": "FUNZA", "tope": 10, "mes": "ene-27"},
+                            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 422)
+        r = self.client.get("/fmc/planeacion/topes", params={"mes": "2027-13"},
+                            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 422)
+
+    def test_tablero_tope_propio_del_mes_pisa_al_general(self):
+        # FUNZA llega como NOMBRE y el tope propio está por CÓDIGO (CO07): la
+        # clave canónica los une. El tope de OTRO mes no cuenta.
+        cur = CursorCola(fetchall=[
+            [
+                {"id": 1, "cedula": "111", "nombre": "Ana", "fecha_entrega": date(2027, 1, 4),
+                 "estado": "PROGRAMADA", "nota": "", "ruta": "R1", "cedi": "FUNZA", "municipio": "MOSQUERA"},
+            ],
+            [   # general 200 · propio de enero 150 · otro mes (ignora)
+                {"cedi": "FUNZA", "mes": "GEN", "tope": 200},
+                {"cedi": "CO07", "mes": "2027-01", "tope": 150},
+                {"cedi": "CO05", "mes": "2026-12", "tope": 999},
+            ],
+        ])
+        self._fakear(cur)
+        r = self.client.get("/fmc/planeacion/tablero",
+                            params={"mes": "2027-01"}, headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual(d["topes"].get("FUNZA"), 150)   # clave cruda del catálogo
+        self.assertEqual(d["topes"].get("CO07"), 150)    # clave canónica
+
+    def test_topes_listar_efectivos_del_mes(self):
+        cur = CursorCola(fetchall=[
+            [
+                {"cedi": "CO04", "mes": "GEN", "tope": 120,
+                 "actualizado_por": "SEED", "actualizado_en": "2026-12-16T10:00:00"},
+                {"cedi": "CO07", "mes": "2027-01", "tope": 150,
+                 "actualizado_por": "ADMIN.X", "actualizado_en": "2026-12-16T11:00:00"},
+                {"cedi": "FUNZA", "mes": "GEN", "tope": 200,
+                 "actualizado_por": "SEED", "actualizado_en": "2026-12-16T10:00:00"},
+            ],
+        ])
+        self._fakear(cur)
+        r = self.client.get("/fmc/planeacion/topes", params={"mes": "2027-01"},
+                            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        items = {i["cedi"]: i for i in r.json()["items"]}
+        # BAQ: hereda el general 120.
+        self.assertEqual(items["CO04"]["tope"], 120)
+        self.assertEqual(items["CO04"]["fuente"], "general")
+        self.assertEqual(items["CO04"]["tope_general"], 120)
+        # FUNZA: clave canónica CO07 — el propio de enero (150) pisa al general
+        # (200) y queda registrado de dónde vino.
+        self.assertEqual(items["CO07"]["tope"], 150)
+        self.assertEqual(items["CO07"]["fuente"], "mes")
+        self.assertEqual(items["CO07"]["tope_general"], 200)
+
+    def test_tope_guardar_por_mes_normaliza_cedi(self):
+        # Guarda el tope de UN mes concreto; 'FUNZA' se normaliza a 'CO07' y el
+        # upsert pasa a ser por (cedi, mes).
+        cur = CursorCola(fetchone=[
+            None,   # sin tope anterior
+            {"cedi": "CO07", "mes": "2027-02", "tope": 180,
+             "actualizado_por": "ADMIN.X", "actualizado_en": "2026-12-16T12:00:00"},
+        ])
+        self._fakear(cur)
+        r = self.client.put("/fmc/planeacion/topes",
+                            json={"cedi": "FUNZA", "tope": 180, "mes": "2027-02"},
+                            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("2027-02", r.json()["mensaje"])
+        self.assertTrue(any("ON CONFLICT (cedi, mes)" in s for s in cur.sqls))
+
+    # ── Mover en lote (2026-12-16) ────────────────────────────────────────────
+    def test_mover_varios_cliente_fmc_403(self):
+        self._fakear(CursorCola())
+        r = self.client.post(
+            "/fmc/planeacion/mover-varios",
+            json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-06",
+                  "ruta": "R1", "cantidad": 5},
+            headers=self._headers(CUENTA_FMC))
+        self.assertEqual(r.status_code, 403)
+
+    def test_mover_varios_validaciones_422(self):
+        self._fakear(CursorCola())
+        h = self._headers(CUENTA_ADMIN)
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-04", "cantidad": 3},
+                             headers=h)
+        self.assertEqual(r.status_code, 422)   # misma fecha
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-06", "cantidad": 0},
+                             headers=h)
+        self.assertEqual(r.status_code, 422)   # cantidad < 1
+
+    def test_mover_varios_lote_y_colision(self):
+        cur = CursorCola(fetchall=[
+            [   # candidatos del día origen (orden alfabético simulado)
+                {"id": 1, "cedula": "111", "nombre": "Ana", "estado": "PROGRAMADA", "nota": "", "ruta": "R1", "cedi": "FUNZA"},
+                {"id": 2, "cedula": "222", "nombre": "Beto", "estado": "PROGRAMADA", "nota": "", "ruta": "R1", "cedi": "FUNZA"},
+                {"id": 3, "cedula": "333", "nombre": "Caro", "estado": "PROGRAMADA", "nota": "", "ruta": "R1", "cedi": "FUNZA"},
+            ],
+            [{"cedula": "222"}],   # Beto ya tiene entrega el día destino → colisión
+            [],                    # conteos por CEDI del día destino
+            [],                    # topes
+        ])
+        self._fakear(cur)
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-06",
+                                   "ruta": "R1", "cantidad": 2},
+                             headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual(d["movidas"], 2)                      # Ana y Caro
+        self.assertEqual(d["disponibles"], 3)
+        self.assertEqual(d["omitidas_colision"], 1)            # Beto
+        self.assertEqual({x["cedula"] for x in d["detalle"]}, {"111", "333"})
+        self.assertEqual(d["advertencias"], [])
+        # Un UPDATE por paciente movido + sus auditorías.
+        self.assertEqual(sum(1 for s in cur.sqls if "UPDATE fmc.programacion_entregas" in s), 2)
+
+    def test_mover_varios_sin_candidatos(self):
+        self._fakear(CursorCola(fetchall=[[], [], [], []]))
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-06",
+                                   "ruta": "R9", "cantidad": 4},
+                             headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["movidas"], 0)
+
+    # ── Semilla (solo ADMIN/ANALISTA, 2026-12-16) ─────────────────────────────
+    def test_semilla_cliente_fmc_403(self):
+        self._fakear(CursorCola())
+        r = self.client.post(
+            "/fmc/planeacion/importar-semilla",
+            files={"archivo": ("semilla.xlsx", b"x", "application/octet-stream")},
+            headers=self._headers(CUENTA_FMC))
+        self.assertEqual(r.status_code, 403)
+
+    def test_semilla_rechaza_archivo_no_excel(self):
+        # ADMIN bien, pero el contenido no es .xlsx → 422 del importador compartido
+        self._fakear(CursorCola())
+        r = self.client.post(
+            "/fmc/planeacion/importar-semilla",
+            files={"archivo": ("semilla.csv", b"cedula,fecha\n1,1/1/2027", "text/csv")},
+            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 422)
+
+    def test_ultima_semilla_sin_evento(self):
+        self._fakear(CursorCola(fetchone=[None]))
+        r = self.client.get("/fmc/planeacion/ultima-semilla",
+                            headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json()["encontrada"])
+
     def test_generar_mes_dry_run_no_toca_bd(self):
         # Dry-run: query del mes base y query de existentes, NADA de INSERT.
+        # La 2.ª fila trae ancla 31 (vivió 30/ene recortado): el ancla VIAJA y
+        # feb la recorta a 28 (domingo) → retrocede al último hábil 27/feb.
         cur = CursorCola(fetchall=[
-            [{"cedula": "12345678", "fecha_entrega": date(2027, 1, 7), "activo": True}],
+            [{"cedula": "12345678", "fecha_entrega": date(2027, 1, 7), "dia_ancla": None, "activo": True},
+             {"cedula": "87654321", "fecha_entrega": date(2027, 1, 30), "dia_ancla": 31, "activo": True}],
             [],   # existentes en el rango destino
         ])
         self._fakear(cur)
@@ -293,9 +570,14 @@ class TestRouterPlaneacion(unittest.TestCase):
         d = r.json()
         self.assertFalse(d["aplicado"])
         self.assertEqual(d["mes_nuevo"], "2027-02")
-        self.assertEqual(d["resumen"]["a_crear"], 1)
+        self.assertEqual(d["resumen"]["a_crear"], 2)
         # 7/ene → 7/feb/2027 que es domingo → corre al lunes 8.
         self.assertEqual(d["a_crear"][0]["fecha_nueva"], "2027-02-08")
+        # 30/ene con ancla 31 → 28/feb domingo → 27/feb (último hábil, SIN
+        # cruzar a marzo) y el ancla viaja intacta en la entrada.
+        self.assertEqual(d["a_crear"][1]["fecha_nueva"], "2027-02-27")
+        self.assertEqual(d["a_crear"][1]["dia_ancla"], 31)
+        self.assertIn("último día hábil", d["a_crear"][1]["motivo"])
         self.assertFalse(any("INSERT INTO" in s for s in cur.sqls))
 
 

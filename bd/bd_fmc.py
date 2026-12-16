@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS fmc.programacion_entregas (
     cedula          VARCHAR(20) NOT NULL
                     REFERENCES fmc.pacientes(cedula) ON DELETE CASCADE,
     fecha_entrega   DATE        NOT NULL,
+    dia_ancla       INT,                  -- día "ideal" del mes (2026-12-16)
     estado          VARCHAR(20) NOT NULL DEFAULT 'PROGRAMADA',
     nota            TEXT        NOT NULL DEFAULT '',
     creado_por      VARCHAR(60) NOT NULL DEFAULT '',
@@ -120,13 +121,44 @@ ALTER TABLE fmc.pacientes ALTER COLUMN celular TYPE VARCHAR(60);
 
 -- (2026-12-15) Planeación de Entregas: tope de pacientes por día y por CEDI
 -- (0 = sin tope definido, no alerta). Se edita solo desde /fmc/planeacion/topes.
+-- (2026-12-16) Topes POR MES (decisión del usuario): 'GEN' = valor GENERAL
+-- heredado por cualquier mes sin tope propio; una fila 'YYYY-MM' lo pisa solo
+-- para ese mes (modificables mes a mes sin re-cargar todos).
 CREATE TABLE IF NOT EXISTS fmc.topes_cedi (
     cedi            VARCHAR(30)  NOT NULL,
+    mes             VARCHAR(7)   NOT NULL DEFAULT 'GEN',
     tope            INT          NOT NULL DEFAULT 0 CHECK (tope >= 0),
     actualizado_por VARCHAR(60)  NOT NULL DEFAULT '',
     actualizado_en  TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    CONSTRAINT pk_fmc_topes_cedi PRIMARY KEY (cedi)
+    CONSTRAINT pk_fmc_topes_cedi PRIMARY KEY (cedi, mes)
 );
+-- Migración de la tabla original (PK solo por cedi → cedi+mes), idempotente:
+-- en BD nueva el CREATE ya trae la PK compuesta (el DROP/ADD la deja igual).
+ALTER TABLE fmc.topes_cedi DROP CONSTRAINT IF EXISTS pk_fmc_topes_cedi;
+ALTER TABLE fmc.topes_cedi ADD COLUMN IF NOT EXISTS mes VARCHAR(7) NOT NULL DEFAULT 'GEN';
+DO $$
+BEGIN
+    ALTER TABLE fmc.topes_cedi ADD CONSTRAINT pk_fmc_topes_cedi PRIMARY KEY (cedi, mes);
+EXCEPTION
+    WHEN duplicate_table OR duplicate_object THEN NULL;  -- ya existe (re-run)
+END $$;
+
+-- Semilla de los topes GENERALES (usuario, 2026-12-16): BAQ/CO04 120 ·
+-- CAL/CO05 100 · BUC/CO06 60 · FUN/CO07 200 · MED/CO09 80. No pisa ediciones.
+INSERT INTO fmc.topes_cedi (cedi, mes, tope, actualizado_por) VALUES
+    ('CO04', 'GEN', 120, 'SEED'),
+    ('CO05', 'GEN', 100, 'SEED'),
+    ('CO06', 'GEN', 60, 'SEED'),
+    ('CO07', 'GEN', 200, 'SEED'),
+    ('CO09', 'GEN', 80, 'SEED')
+ON CONFLICT (cedi, mes) DO NOTHING;
+
+-- (2026-12-16) Ancla de día del mes: la generación del mes siguiente la
+-- PRESERVA (un 31 recortado a 30 en abril vuelve a intentar el 31 en mayo);
+-- los movimientos manuales (drag & drop) la re-escriben con el día destino
+-- (decisión del usuario: mover = nueva intención). NULL = el día de la propia
+-- fecha (filas de semilla/autoasignación, que no vienen del generador).
+ALTER TABLE fmc.programacion_entregas ADD COLUMN IF NOT EXISTS dia_ancla INT;
 """
 
 
@@ -216,3 +248,127 @@ def _registrar_auditoria(cur, accion: str, entidad: str, cedula: str, info: dict
             psycopg2.extras.Json(detalle or {}),
         ),
     )
+
+
+# ── (2026-12-16) Autoasignación de fecha al NACER un paciente ─────────────────
+# Regla del usuario: todo paciente nuevo entra a su RUTA; si la ruta se sirve
+# VARIOS días del mismo mes (típico de las urbanas), al día con MENOS
+# pacientes. Si la ruta aún no tiene días agendados, no se inventa nada (la
+# primera fecha la pone Integra por las vías normales).
+
+# Días por ruta desde hoy hasta ~fin del mes siguiente.
+_SQL_DIAS_POR_RUTA = """
+    SELECT COALESCE(NULLIF(z.ruta, ''), '') AS ruta, e.fecha_entrega, COUNT(*) AS n
+    FROM fmc.programacion_entregas e
+    JOIN fmc.pacientes p ON p.cedula = e.cedula
+    LEFT JOIN fmc.divipolas z ON z.divipola = p.divipola
+    WHERE e.fecha_entrega >= CURRENT_DATE
+      AND e.fecha_entrega <= CURRENT_DATE + INTERVAL '62 days'
+      AND e.estado <> 'CANCELADA'
+    GROUP BY 1, 2;
+"""
+
+
+def _elegir_dia_ruta(dias) -> tuple | None:
+    """``dias``: [(fecha, n)] de la ruta (desde hoy). Devuelve el día del
+    PRIMER mes con días que tenga MENOS pacientes (empate → el más temprano)."""
+    if not dias:
+        return None
+    primer_mes = min(d.year * 100 + d.month for d, _ in dias)
+    del_mes = [(d, n) for d, n in dias if d.year * 100 + d.month == primer_mes]
+    return min(del_mes, key=lambda dn: (dn[1], dn[0]))
+
+
+def _autoasignar_fecha_ruta(cur, cedula: str, divipola: str, info: dict,
+                            origen: str = "paciente_creado"):
+    """Al NACER un paciente (modal/portal): si su ruta ya se atiende, lo agenda
+    el día con menos pacientes de esa ruta. INSERT + auditoría EN LA MISMA
+    transacción del llamador. Devuelve la fecha asignada o None (ruta vacía o
+    sin días agendados — nada se inventa)."""
+    cur.execute(
+        "SELECT COALESCE(NULLIF(ruta, ''), '') AS ruta FROM fmc.divipolas WHERE divipola = %s;",
+        [divipola],
+    )
+    fila = cur.fetchone()
+    ruta = (fila or {}).get("ruta") or ""
+    if not ruta:
+        return None
+    cur.execute(_SQL_DIAS_POR_RUTA)
+    dias = [(f["fecha_entrega"], f["n"]) for f in cur.fetchall() if f["ruta"] == ruta]
+    elegido = _elegir_dia_ruta(dias)
+    if not elegido:
+        return None
+    fecha, n = elegido
+    cur.execute(
+        """
+        INSERT INTO fmc.programacion_entregas
+            (cedula, fecha_entrega, estado, nota, creado_por, actualizado_por)
+        VALUES (%s, %s, 'PROGRAMADA', %s, %s, %s)
+        ON CONFLICT (cedula, fecha_entrega) DO NOTHING;
+        """,
+        [cedula, fecha, "Asignado automáticamente al crear el paciente (día con "
+                        "menos pacientes de la ruta)", info.get("usuario", ""), info.get("usuario", "")],
+    )
+    _registrar_auditoria(cur, "programacion", "programacion", cedula, info, {
+        "origen": "autoasignacion_ruta",
+        "flujo": origen,
+        "ruta": ruta,
+        "fecha": fecha.isoformat(),
+        "pacientes_ese_dia": n,
+    })
+    return fecha
+
+
+def _autoasignar_lote(cur, nuevos: list, info: dict) -> list:
+    """Versión BATCH de la autoasignación para el importador Excel (mismos
+    criterios que ``_autoasignar_fecha_ruta``): 3 queries + 1 INSERT masivo
+    + UN evento de auditoría — el bucle fila-a-fila tardaría minutos contra
+    el PG de Render. Varios pacientes nuevos de la MISMA ruta se reparten:
+    los conteos se incrementan en memoria entre asignaciones.
+    ``nuevos``: [(cedula, divipola)]. Devuelve [(cedula, fecha)]."""
+    if not nuevos:
+        return []
+    cur.execute(_SQL_DIAS_POR_RUTA)
+    dias_por_ruta: dict = {}
+    for f in cur.fetchall():
+        dias_por_ruta.setdefault(f["ruta"], []).append((f["fecha_entrega"], f["n"]))
+    cur.execute(
+        "SELECT divipola, COALESCE(NULLIF(ruta, ''), '') AS ruta FROM fmc.divipolas WHERE divipola = ANY(%s);",
+        [sorted({d for _, d in nuevos})],
+    )
+    rutas = {f["divipola"]: f["ruta"] for f in cur.fetchall()}
+
+    filas, detalle = [], []
+    for cedula, divipola in nuevos:
+        ruta = rutas.get(divipola) or ""
+        if not ruta:
+            continue
+        elegido = _elegir_dia_ruta(dias_por_ruta.get(ruta) or [])
+        if not elegido:
+            continue
+        fecha, n = elegido
+        # El recién asignado cuenta para el siguiente paciente de la misma ruta.
+        dias_por_ruta[ruta] = [(d, n + 1 if d == fecha else n) for d, n in dias_por_ruta[ruta]]
+        filas.append((cedula, fecha,
+                      "Asignado automáticamente al crear el paciente (día con menos pacientes de la ruta)",
+                      info.get("usuario", ""), info.get("usuario", "")))
+        detalle.append({"cedula": cedula, "ruta": ruta, "fecha": fecha.isoformat()})
+    if filas:
+        psycopg2.extras.execute_values(
+            cur,
+            """
+            INSERT INTO fmc.programacion_entregas
+                (cedula, fecha_entrega, estado, nota, creado_por, actualizado_por)
+            VALUES %s
+            ON CONFLICT (cedula, fecha_entrega) DO NOTHING;
+            """,
+            filas,
+            page_size=500,
+        )
+        _registrar_auditoria(cur, "programacion", "programacion", "", info, {
+            "origen": "autoasignacion_ruta",
+            "flujo": "excel_pacientes",
+            "resumen": {"asignadas": len(filas)},
+            "filas": detalle[:2000],
+        })
+    return filas

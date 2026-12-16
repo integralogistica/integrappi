@@ -46,6 +46,10 @@ from rutas.indicadores_costo_operacion import router as ruta_indicadores_costo_o
 from rutas.indicadores_cliente import router as ruta_indicadores_cliente
 from rutas.disponibilidad import ruta_disponibilidad
 from rutas.conductores import ruta_conductores
+# (2026-12-16) Indicadores de Otros Costos: router separado que reutiliza el
+# guard JWT de otros_costos. ⚠️ include_router ANTES que ruta_otros_costos o el
+# catch-all GET /otros-costos/{consecutivo} se come /otros-costos/indicadores.
+from rutas.indicadores_otros_costos import router as ruta_indicadores_otros_costos
 from rutas.otros_costos import router as ruta_otros_costos
 from rutas.cuentas_placa import router as ruta_cuentas_placa
 from rutas.fmc_pacientes import router as ruta_fmc_pacientes
@@ -263,6 +267,8 @@ app.include_router(ruta_indicadores_costo_operacion)
 app.include_router(ruta_indicadores_cliente)
 app.include_router(ruta_disponibilidad)
 app.include_router(ruta_conductores)
+# Ver comentario del import: indicadores_otros_costos DEBE registrarse antes.
+app.include_router(ruta_indicadores_otros_costos)
 app.include_router(ruta_otros_costos)
 app.include_router(ruta_cuentas_placa)
 app.include_router(ruta_fmc_pacientes)

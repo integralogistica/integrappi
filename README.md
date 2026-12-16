@@ -1417,3 +1417,70 @@ Herramienta para que el equipo Integra equilibre la carga de entregas FMC por d�
 **Registro**: `from rutas.fmc_planeacion import router as ruta_fmc_planeacion` + `app.include_router(ruta_fmc_planeacion)` en `main.py` (justo después de fmc_pacientes).
 
 **Tests**: `tests/test_fmc_planeacion.py` (20): fechas puras (sábado NO corre, domingo→lunes, festivo, Viernes Santo, 31/ene→28/feb domingo→01/mar, cruce de año), `_parsear_mes` 422, permisos 401/403 (CLIENTE_FMC en los 5 endpoints), 409 colisión, 404, misma fecha sin cambios, forma del tablero (agrupación por día/CEDI + `SIN CEDI` + festivos) con cursor de COLA (`CursorCola`: cada fetchone/fetchall consume el siguiente resultado inyectado). **Deploy backend PRIMERO**. Posdeploy: E2E con datos marcados (`E2E`) — ⚠️ el PG de Render tiene datos REALES.
+
+### (2026-12-16) Planeación: mover por LOTE con cantidad, semilla solo ADMIN/ANALISTA y flujo del paciente nuevo
+
+- **`POST /mover-varios {fecha_origen, fecha_destino, ruta?, cantidad}`** — la persona arrastra UN chip y el sistema le pregunta **cuántos pacientes mover**: se mueven esa cantidad de la **misma ruta** del día origen (orden alfabético; excluye CANCELADAS/ENTREGADAS y a quienes ya tienen entrega el destino → `omitidas_colision`). Auditoría `edicion` **por paciente** con `origen: "planeacion_lote"` (el historial de cada cédula lo registra). Respuesta: `{mensaje, movidas, disponibles, omitidas_colision, detalle[≤200], advertencias[]}` — advertencias de tope por CEDI del día destino, no bloquean.
+- **Semilla restringida**: refactor del importador — la lógica de `POST /programacion/importar-excel` vive ahora en `_importar_programacion_impl(contenido, nombre, info, origen="")` (fmc_pacientes.py, misma ruta/contrato; `detalle.origen` en auditoría cuando un flujo la llama con etiqueta). Nueva `POST /fmc/planeacion/importar-semilla` (mismo Excel CEDULA+FECHA+NOTA) **solo `PERFILES_SEMILLA` = ADMIN/ANALISTA** (decisión del usuario: la semilla NACE los datos del mes, una sola vez; el equilibrio se hace arrastrando). Nueva `GET /fmc/planeacion/ultima-semilla` → `{encontrada, fecha, actor, archivo}` (busca en auditoría `detalle->>'origen' = 'semilla'`) — el front avisa «ya se subió una el X por Y» antes de otra carga. Política recomendada: **una subida por mes** al arrancar la planeación (el upsert hace inofensiva una re-carga, pero no es el medio para editar).
+- **Tests**: +7 en `tests/test_fmc_planeacion.py` (lote feliz con colisión, sin candidatos, 422s, 403 semilla CLIENTE_FMC, no-Excel 422, última-semilla vacía) — suite FMC 52 OK. Deploy backend PRIMERO.
+
+### (2026-12-16, 2) Autoasignación: todo paciente NACIDO entra a su ruta (día con menos pacientes)
+
+Regla del usuario: al crear un paciente (modal `/crear` —incluido el portal del cliente— o importador Excel), si su **ruta ya se atiende**, se agenda **solo** al día con **MENOS pacientes** de esa ruta — el caso típico son las urbanas divididas en varios días del mismo mes. Si la ruta no tiene días agendados (hoy → +62 días), **no se inventa nada** (None): la primera fecha la pone Integra por las vías normales.
+
+- **`bd/bd_fmc.py`**: `_elegir_dia_ruta(dias)` (puro: del PRIMER mes con días, el de menos pacientes; empate → el más temprano), `_autoasignar_fecha_ruta(cur, cedula, divipola, info)` (modal: ruta del catálogo → `_SQL_DIAS_POR_RUTA` → INSERT `estado='PROGRAMADA'` con nota «Asignado automáticamente…» + auditoría `programacion` con `origen: "autoasignacion_ruta"` — misma transacción del alta) y `_autoasignar_lote(cur, nuevos, info)` (Excel: 3 queries + `execute_values` + UN evento; los conteos se incrementan EN MEMORIA para repartir varios nuevos de la misma ruta).
+- **`POST /fmc/pacientes/crear`** devuelve `fecha_autoasignada` (ISO o null); el importador de pacientes llama al lote tras el INSERT batch y lo resume en auditoría (`flujo: "excel_pacientes"`).
+- **Front** (`FmcPacientesP`): el Swal de «Paciente creado» informa el día asignado («el día con menos pacientes de su ruta») o que la ruta aún no tiene días.
+- Tests: +4 (`TestAutoasignacionRuta` en test_fmc_pacientes) — suite FMC 56 OK. Deploy backend PRIMERO.
+
+### (2026-12-16, 3) Planeación: filtro por RUTAS del alcance CEDI
+
+- `GET /tablero` gana `ruta` (lista separada por coma; case-insensitive) que acota días/conteos al conjunto elegido, y devuelve `rutas`: las rutas DISTINTAS del **alcance CEDI** (si `cedi=FUNZA`, solo las rutas de FUNZA) **sin** aplicar el filtro de ruta — así el dropdown siempre ofrece todo el alcance. Filtrado en Python (la query sigue siendo una sola, por CEDI).
+- Tests: +1 (filtro por ruta + `rutas` con el alcance completo) — suite FMC 57 OK. Deploy backend PRIMERO.
+
+### (2026-12-16, 5) Día ampliado + mover por CIUDAD
+
+- `GET /tablero` ahora trae el **`municipio`** de cada paciente (del catálogo, `COALESCE(NULLIF(z.municipio,''),''))` — alimenta la vista de ciudades por ruta.
+- `POST /mover-varios` filtra por **RUTA y/o CIUDAD**: nuevos campos `municipio`, `sin_ruta`, `sin_municipio` (los grupos «SIN RUTA»/«SIN CIUDAD» necesitan flag propio porque el string vacío significa «no filtrar»). Mensaje del 0-movidas nombra el grupo elegido.
+- Tests existentes 57 OK (filas fake actualizadas con municipio; proyección defensiva con `.get`). Deploy backend PRIMERO.
+
+### (2026-12-16, 12) Niveles de acceso: OPERATIVO/CONTROL visualizadores; COORDINADOR = ANALISTA
+
+- **`PERFILES_EDICION` = {ADMIN, ANALISTA, COORDINADOR}** en `mover`, `mover-varios`, `generar-mes` y `PUT /topes` (403 para OPERATIVO/CONTROL/CLIENTE_FMC). **`PERFILES_SEMILLA` = {ADMIN, ANALISTA, COORDINADOR}** (el coordinador quedó igual que el analista) en `importar-semilla` y `ultima-semilla`. `GET /tablero` y `GET /topes` siguen para todo PERFILES_PROG — OPERATIVO y CONTROL VEN el tablero y pueden exportar (el Excel se arma en el cliente), sin escribir nada.
+- Front: `esEditor` (ADMIN/ANALISTA/COORDINADOR) gobierna el menú ⋮ (visualizadores solo ven «Descargar planeación» y «Auditoría») y `soloLectura` desactiva drag & drop en `TableroCalendario` y `ModalDiaAmpliado` (chips no arrastrables, sin zonas de soltar; el modal ampliado muestra «Vista de solo lectura»). Hint distinto por nivel.
+- Tests: +2 (OPERATIVO ve tablero 200 pero 403 en los 5 endpoints de escritura; COORDINADOR tablero 200, semilla pasa permisos y última-semilla 200) — suite FMC 59 OK. Deploy backend PRIMERO.
+
+### (2026-12-16, 13) Excel de planeación con la ficha del paciente
+
+- `GET /tablero` trae ahora también `sede`, `direccion`, `divipola` y `celular` del paciente (proyección defensiva `.get`).
+- Hoja «Detalle» del Excel reordenada y completa: **Fecha despacho en DD/MM/AAAA**, Día, No despachable, **Cédula, Nombre, Sede, Dirección, Celular**, CEDI, Ruta, Ciudad, Divipola, Estado, Nota. Tests 59 OK. Deploy backend PRIMERO.
+
+### (2026-12-16, 14) NUEVO — Indicadores de Otros Costos (`GET /otros-costos/indicadores`)
+
+Tablero de gestión del flujo por **área** (Operativo, Aprobación, Trámite Vulcano, Pago): qué tiene pendiente cada área, cuánto tarda cada tramo y dónde está el cuello de botella. Router propio `rutas/indicadores_otros_costos.py` que reutiliza por import `_actor_desde_token`/`_resolver_usuario`/`_requiere`/colecciones de `otros_costos` (sin dependencia circular). Un solo endpoint con 3 secciones:
+
+- **`pendientes`** — foto de HOY sobre `otros_costos`, SIN rango ni cliente: cola por área con antigüedad (días calendario + hábiles), `valor_pendiente` y las 5 más antiguas. Clasificación: borrador/devuelta→operativo (devuelta corre desde `devolucion_info.fecha`); pendiente_aprobacion→aprobación (desde el ÚLTIMO evento `envio_aprobacion`); aprobado+`tramite_vulcano=pendiente`→trámite; aprobado+`ok`→pago. Vista GLOBAL (sin `_scope_lectura` — si cada perfil viera solo su bandeja, el cuello sería invisible); proyección SIN datos bancarios ni adjuntos.
+- **`tiempos`** — pagadas del `historico_otros_costos` cuyo `pago.fecha_pago` cayó en el rango (default 90 días, tope 730 → 400; límites por día Colombia con `_OFFSET_COLOMBIA`). Tramos desde la trazabilidad: envío→aprobación usa el ÚLTIMO envío ≤ aprobación (una devolución reinicia); trámite = último evento `tramite_vulcano` ≤ pago (cubre reversión ok→pendiente→ok); promedio/mediana/n por tramo + serie mensual del ciclo. Docs viejos sin campo → tramo fuera del promedio (n real), nunca 500.
+- **`devoluciones`** — rework del rango: `con_devolucion`, eventos, rechazadas actuales, ciclo con vs sin devolución y `por_rol`.
+
+⚠️ **Registrado en `main.py` ANTES que `ruta_otros_costos`**: si no, el catch-all `GET /otros-costos/{consecutivo}` se come `/otros-costos/indicadores` (hay test que lo verifica). Perfiles: los 7 del módulo (VISUALIZADOR → 403). Helpers puros (`_clasificar_pendiente`, `_tramos_doc`) testeables sin Mongo; consultas con `asyncio.to_thread`+`gather`. Tests `tests/test_indicadores_otros_costos.py` (13, matcher propio porque el del stub no soporta rutas punteadas ni `$gte/$lt`). **Deploy backend PRIMERO** (el front consume el endpoint nuevo).
+
+### (2026-12-16, 15) Bandeja y Excel de Otros Costos por ÁREA (`?area=`)
+
+La bandeja dejó de filtrar por `estado` y filtra por **área del flujo** (quién tiene la pelota). `_filtro_area_oc(area)` compone el criterio con `estado`+`tramite_vulcano`+`devolucion_info.etapa` (mismo del tablero): `operativo` = borrador ∨ devuelta-al-creador; `aprobacion` = pendiente_aprobacion; `tramite` = aprobado-sin-OK ∨ devuelta-al-trámite; `pago` = aprobado+`ok`. Área inválida → 400. Se compone con el scope del perfil vía `$and` (nadie bypassée su bandeja).
+
+- `GET /otros-costos/` y `POST /exportar-excel` ganan `area` (`ExportarExcelRequest.area`); `_construir_filtro_listado(..., area=)`. El backend VIEJO ignora el param (deploy front primero es inocuo pero no filtra) → **deploy backend PRIMERO**.
+- ⚠️ Trampa del conteo: el Excel abre **una fila por CONCEPTO de costo** (comportamiento histórico, ver `exportar_excel`), no una por solicitud — 105 solicitudes del área pago = 167 filas si varias traen 2+ conceptos. No es error ni divergencia con el tablero (que cuenta solicitudes).
+- Tests `tests/test_area_bandeja_otros_costos.py` (9: criterio puro + end-to-end con `$or`/`$ne` en el matcher). Verificado contra datos reales.
+
+### (2026-12-16, 16) FIX `/telemetria/resumen` OperationFailure 292
+
+`GET /telemetria/resumen` con un rango de un mes → 500 `Exceeded memory limit for $group` (code 292): la agregación de `por_usuario` hacía `$push` de UN elemento por evento (`evs`/`dias_evs`) y superaba los 100 MB. Misma lección del fix de rangos largos de Pedidos (2026-08-06):
+
+- `por_usuario` reescrito a 3 agregaciones slim SIN `$push`: base por usuario, conteos `$sum` por (usuario, evento) y por (usuario, fecha) — nada viaja por evento. Contrato de respuesta IDÉNTICO (`por_evento`, `por_dia` por usuario, orden por eventos desc).
+- `allowDiskUse=True` en TODAS las agregaciones del resumen (por_dia, por_evento, por_pestana, por_cliente, por_modulo, por_hora, por_dia_perfil, sesiones).
+- Fake de `tests/test_telemetria_portal.py`: `aggregate(pipeline, *a, **k)` + despacho de los 2 `$group` nuevos (⚠️ el {usuario, fecha} se prueba ANTES que el {fecha, modulo}). Suite 13 OK. Deploy SOLO backend.
+
+### (2026-12-16, 17) Indicadores OC: tramos rotulados por ÁREA
+
+Regla del usuario: el gráfico «Duración promedio» debe nombrar la etapa por su **ÁREA** — Operativo, Aprobación, Trámite Vulcano y Pago (los mismos nombres de las tarjetas de pendientes y los tabs; no el tramo técnico «Trámite → Pago» ni el rol). `ETAPAS` lleva el área como `etiqueta` y cada etapa gana `detalle` con el tramo que mide y quién lo ejecuta (ej. «Trámite OK → pago registrado (lo registra Financiero)») — el tooltip del gráfico y la frase del cuello lo muestran. La clave del contrato NO cambia (`creacion_envio`, `tramite_pago`, …), solo el texto. Test actualizado (etiquetas «Pago»/«Aprobación»/«Trámite Vulcano» + rol en el detalle).

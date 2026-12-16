@@ -41,7 +41,9 @@ class ColEventosFake(FakeColeccion):
     def create_index(self, *a, **k):
         pass
 
-    def aggregate(self, pipeline):
+    def aggregate(self, pipeline, *a, **k):
+        # (*a, **k): las pipelines reales viajan con allowDiskUse=True (fix del
+        # OperationFailure 292 del 2026-12-16) — el fake las recibe sin quejarse.
         self.pipelines.append(pipeline)
         grupo = None
         for etapa in pipeline:
@@ -61,8 +63,20 @@ class ColEventosFake(FakeColeccion):
                     "eventos": 12,
                     "dias": ["2026-11-18", "2026-11-19"],
                     "ultima_conexion": "2026-11-19T14:00:00",
-                    "evs": ["pageview", "pageview", "consulta_guia"],
                 }
+            ]
+        # (2026-12-16) Conteos usuario×evento y usuario×fecha (los $push por
+        # evento se eliminaron por el límite de memoria del $group). Deben
+        # probarse ANTES que el dict {fecha, modulo}: ambos traen "fecha".
+        if isinstance(grupo, dict) and "usuario" in grupo and "evento" in grupo:
+            return [
+                {"_id": {"usuario": "KABI.USER", "evento": "pageview"}, "n": 2},
+                {"_id": {"usuario": "KABI.USER", "evento": "consulta_guia"}, "n": 1},
+            ]
+        if isinstance(grupo, dict) and "usuario" in grupo and "fecha" in grupo:
+            return [
+                {"_id": {"usuario": "KABI.USER", "fecha": "2026-11-18"}, "n": 2},
+                {"_id": {"usuario": "KABI.USER", "fecha": "2026-11-19"}, "n": 1},
             ]
         if grupo == "$evento":
             return [{"_id": "pageview", "total": 10}, {"_id": "consulta_guia", "total": 2}]
@@ -233,6 +247,15 @@ class TestResumen(unittest.TestCase):
         self.assertEqual(u["usuario"], "KABI.USER")
         self.assertEqual(u["dias_activos"], 2)
         self.assertEqual(u["por_evento"], {"pageview": 2, "consulta_guia": 1})
+        # (2026-12-16) Detalle de cada conexión: días con sus eventos, la más
+        # reciente primero (alimenta la tira de la tabla de uso-kabi).
+        self.assertEqual(
+            u["por_dia"],
+            [
+                {"fecha": "2026-11-19", "eventos": 1},
+                {"fecha": "2026-11-18", "eventos": 2},
+            ],
+        )
         self.assertEqual(data["por_pestana"][0]["pestana"], "gerenciales")
         self.assertEqual(data["por_cliente"][0]["cliente_id"], "fresenius-kabi")
         # (2026-11-25) Agregaciones de la telemetría general

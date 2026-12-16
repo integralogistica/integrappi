@@ -269,7 +269,8 @@ async def resumen(
                     "usr": {"$addToSet": "$usuario"},
                 }
             },
-        ]
+        ],
+        allowDiskUse=True,
     ):
         fecha = g["_id"]["fecha"]
         acc = acumulado_dia.setdefault(fecha, {"usr": set(), "mods": Counter()})
@@ -285,11 +286,16 @@ async def resumen(
         for fecha, acc in sorted(acumulado_dia.items())
     ]
 
-    # Por usuario: una sola pasada; el desglose por evento se cuenta en Python.
+    # Por usuario. ⚠️ (2026-12-16) PROHIBIDO el $push por evento acá: un mes de
+    # telemetría arrastra un elemento por evento en `evs`/`dias_evs` y el $group
+    # revienta con OperationFailure 292 (límite 100 MB, bug productivo con el
+    # rango 17-nov → 16-dic). Misma lección del fix de rangos largos de Pedidos:
+    # los conteos se hacen en Mongo con $sum sobre grupos de cardinalidad chica
+    # (usuario×evento, usuario×fecha) y NADA viaja por evento.
     # ⚠️ $first como ACUMULADOR solo vale en el nivel superior del $group —
     # dentro de un _id anidado Mongo lo lee como la EXPRESIÓN $first (espera
     # array) y revienta con Location28689 (bug productivo 2026-11-19).
-    por_usuario = []
+    usuarios_base: dict = {}
     for d in col_eventos.aggregate(
         [
             {"$match": match},
@@ -301,23 +307,65 @@ async def resumen(
                     "eventos": {"$sum": 1},
                     "dias": {"$addToSet": "$fecha_col"},
                     "ultima_conexion": {"$max": "$fecha"},
-                    "evs": {"$push": "$evento"},
                 }
             },
             {"$sort": {"eventos": -1}},
-        ]
+        ],
+        allowDiskUse=True,
     ):
-        por_usuario.append(
+        usuarios_base[d["_id"]] = d
+
+    # Eventos por usuario×evento y conexiones por usuario×fecha (2026-12-16,
+    # uso-kabi: la tabla pinta qué días entró cada usuario y cuántos eventos
+    # hizo ese día) — conteos, no volcados.
+    evs_por_usuario: dict = {}
+    for d in col_eventos.aggregate(
+        [
+            {"$match": match},
             {
-                "usuario": d["_id"],
-                "nombre": d.get("nombre") or "",
-                "perfil": d.get("perfil"),
-                "eventos": d["eventos"],
-                "dias_activos": len(d["dias"]),
-                "ultima_conexion": d["ultima_conexion"],
-                "por_evento": dict(Counter(d["evs"])),
-            }
-        )
+                "$group": {
+                    "_id": {"usuario": "$usuario", "evento": "$evento"},
+                    "n": {"$sum": 1},
+                }
+            },
+        ],
+        allowDiskUse=True,
+    ):
+        evs_por_usuario.setdefault(d["_id"]["usuario"], Counter())[d["_id"]["evento"]] = d["n"]
+
+    dias_por_usuario: dict = {}
+    for d in col_eventos.aggregate(
+        [
+            {"$match": match},
+            {
+                "$group": {
+                    "_id": {"usuario": "$usuario", "fecha": "$fecha_col"},
+                    "n": {"$sum": 1},
+                }
+            },
+        ],
+        allowDiskUse=True,
+    ):
+        dias_por_usuario.setdefault(d["_id"]["usuario"], {})[d["_id"]["fecha"]] = d["n"]
+
+    por_usuario = [
+        {
+            "usuario": usuario,
+            "nombre": d.get("nombre") or "",
+            "perfil": d.get("perfil"),
+            "eventos": d["eventos"],
+            "dias_activos": len(d["dias"]),
+            "ultima_conexion": d["ultima_conexion"],
+            "por_evento": dict(evs_por_usuario.get(usuario, Counter())),
+            # La más reciente primero (mismo criterio de la tabla).
+            "por_dia": [
+                {"fecha": fecha, "eventos": n}
+                for fecha, n in sorted(dias_por_usuario.get(usuario, {}).items(), reverse=True)
+            ],
+        }
+        # El $sort por eventos ya lo hizo Mongo; el dict conserva ese orden.
+        for usuario, d in usuarios_base.items()
+    ]
 
     por_evento = [
         {"evento": d["_id"], "total": d["total"]}
@@ -326,7 +374,8 @@ async def resumen(
                 {"$match": match},
                 {"$group": {"_id": "$evento", "total": {"$sum": 1}}},
                 {"$sort": {"total": -1}},
-            ]
+            ],
+            allowDiskUse=True,
         )
     ]
 
@@ -338,7 +387,8 @@ async def resumen(
                 {"$match": {**match, "evento": {"$in": ["pageview", "pestana"]}, "detalle.pestana": {"$exists": True}}},
                 {"$group": {"_id": "$detalle.pestana", "total": {"$sum": 1}}},
                 {"$sort": {"total": -1}},
-            ]
+            ],
+            allowDiskUse=True,
         )
     ]
 
@@ -355,7 +405,8 @@ async def resumen(
                             "usr": {"$addToSet": "$usuario"},
                         }
                     },
-                ]
+                ],
+                allowDiskUse=True,
             )
         ),
         key=lambda x: -x["eventos"],
@@ -391,7 +442,8 @@ async def resumen(
                             "usr": {"$addToSet": "$usuario"},
                         }
                     },
-                ]
+                ],
+                allowDiskUse=True,
             )
         ),
         key=lambda x: -x["eventos"],
@@ -411,7 +463,8 @@ async def resumen(
                     "usr": {"$addToSet": "$usuario"},
                 }
             },
-        ]
+        ],
+        allowDiskUse=True,
     ):
         hora = g["_id"]["hora"]
         acc = acumulado_hora.setdefault(hora, {"usr": set(), "mods": Counter()})
@@ -447,7 +500,8 @@ async def resumen(
                     "usr": {"$addToSet": "$usuario"},
                 }
             },
-        ]
+        ],
+        allowDiskUse=True,
     ):
         acum_dia_perfil.setdefault(g["_id"]["fecha"], {})[g["_id"]["perfil"]] = len(
             g["usr"]
@@ -462,7 +516,8 @@ async def resumen(
             [
                 {"$match": match},
                 {"$group": {"_id": None, "s": {"$addToSet": "$sesion_id"}}},
-            ]
+            ],
+            allowDiskUse=True,
         )
     )
     sesiones_unicas = len(sesiones[0]["s"]) if sesiones else 0

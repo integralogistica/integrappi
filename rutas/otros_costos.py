@@ -1550,6 +1550,7 @@ class VerificarDuplicadoRequest(BaseModel):
 class ExportarExcelRequest(BaseModel):
     usuario: str
     estado: Optional[str] = None
+    area: Optional[str] = None   # (2026-12-16) área del flujo (bandeja por responsable)
     fecha_inicio: Optional[str] = None
     fecha_fin: Optional[str] = None
     pedido: Optional[str] = None
@@ -2477,6 +2478,31 @@ def _ip(request: Request) -> str:
         return ""
 
 
+def _filtro_area_oc(area: str) -> dict:
+    """Filtro de bandeja por ÁREA del flujo — quién tiene la pelota HOY (2026-12-16).
+    Mismo criterio del tablero de indicadores (rutas/indicadores_otros_costos.py):
+    la devolución dirigida al trámite deja la solicitud en manos del ANALISTA,
+    y una aprobada se parte por tramite_vulcano entre Analista y Financiero.
+    ValueError si el área no es una de las cuatro."""
+    if area == "operativo":
+        return {"$or": [
+            {"estado": "borrador"},
+            # Devuelta al creador (sin devolucion_info o devuelta al operativo):
+            # $ne también matchea docs viejos sin el campo.
+            {"estado": "devuelto", "devolucion_info.etapa": {"$ne": "tramite"}},
+        ]}
+    if area == "aprobacion":
+        return {"estado": "pendiente_aprobacion"}
+    if area == "tramite":
+        return {"$or": [
+            {"estado": "aprobado", "tramite_vulcano": {"$ne": "ok"}},
+            {"estado": "devuelto", "devolucion_info.etapa": "tramite"},
+        ]}
+    if area == "pago":
+        return {"estado": "aprobado", "tramite_vulcano": "ok"}
+    raise ValueError(f"Área no válida: {area}")
+
+
 def _construir_filtro_listado(
     info: dict,
     estado: Optional[str],
@@ -2488,6 +2514,7 @@ def _construir_filtro_listado(
     cliente: Optional[str],
     regional: Optional[str] = None,
     historico: bool = False,
+    area: Optional[str] = None,
 ) -> dict:
     # Filtros del usuario, acumulados APARTE para componerlos con el scope del
     # perfil vía $and. Así el $or de la bandeja de un perfil no se pisa con el
@@ -2495,6 +2522,16 @@ def _construir_filtro_listado(
     filtros: dict = {}
     # Descartar documentos huérfanos/incompletos (sin consecutivo) que pudieran existir.
     filtros["consecutivo"] = {"$exists": True}
+    # (2026-12-16) Filtro por ÁREA del flujo (bandeja del frontend). Se compone
+    # como una condición más del $and con el scope — nunca lo bypassée.
+    if area:
+        try:
+            filtros.update(_filtro_area_oc(str(area).strip().lower()))
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Área no válida. Use: operativo, aprobacion, tramite o pago.",
+            )
     # Dropdown de regional: solo lo aplican los perfiles globales (evita que un
     # OPERATIVO/FINANCIERO bypassée su scope inyectando ?regional=...).
     if regional and info["perfil"] in PERFILES_GLOBALES_OC:
@@ -2533,6 +2570,7 @@ async def listar_activos(
     request: Request,
     usuario: str = Query(...),
     estado: Optional[str] = Query(None),
+    area: Optional[str] = Query(None, description="Área del flujo: operativo | aprobacion | tramite | pago"),
     fecha_inicio: Optional[str] = Query(None),
     fecha_fin: Optional[str] = Query(None),
     pedido: Optional[str] = Query(None),
@@ -2544,7 +2582,7 @@ async def listar_activos(
     limit: int = Query(50, ge=1, le=500),
 ):
     info = _resolver_usuario(usuario)
-    filtro = _construir_filtro_listado(info, estado, fecha_inicio, fecha_fin, pedido, placa, manifiesto, cliente, regional, historico=False)
+    filtro = _construir_filtro_listado(info, estado, fecha_inicio, fecha_fin, pedido, placa, manifiesto, cliente, regional, historico=False, area=area)
     total = col_activos.count_documents(filtro)
     cursor = col_activos.find(filtro).sort("created_at", -1).skip(skip).limit(limit)
     items = [_serializar(d, info["perfil"], info["usuario"]) for d in cursor]
@@ -2655,6 +2693,7 @@ async def exportar_excel(req: ExportarExcelRequest):
     filtro = _construir_filtro_listado(
         info, req.estado, req.fecha_inicio, req.fecha_fin, req.pedido, req.placa, req.manifiesto, req.cliente, req.regional,
         historico=(req.origen != "activos"),
+        area=req.area,
     )
 
     docs = list(col.find(filtro).sort("created_at", -1).limit(5000))

@@ -167,6 +167,31 @@ class TestValidaciones(unittest.TestCase):
         self.assertTrue(fmc_pacientes.PERFILES_PROG < fmc_pacientes.PERFILES_FMC)
 
 
+class TestAutoasignacionRuta(unittest.TestCase):
+    """(2026-12-16) Al NACER un paciente entra a su ruta: día con MENOS
+    pacientes del PRIMER mes con días (empate → el más temprano)."""
+
+    def test_mismo_mes_dia_con_menos_pacientes(self):
+        from bd.bd_fmc import _elegir_dia_ruta
+        dias = [(date(2027, 1, 5), 40), (date(2027, 1, 12), 12), (date(2027, 1, 19), 25)]
+        self.assertEqual(_elegir_dia_ruta(dias), (date(2027, 1, 12), 12))
+
+    def test_empate_elige_el_mas_temprano(self):
+        from bd.bd_fmc import _elegir_dia_ruta
+        dias = [(date(2027, 1, 19), 12), (date(2027, 1, 5), 12), (date(2027, 1, 12), 12)]
+        self.assertEqual(_elegir_dia_ruta(dias)[0], date(2027, 1, 5))
+
+    def test_solo_el_primer_mes_con_dias(self):
+        # Ruta con días solo en febrero → el día con menos de FEBRERO.
+        from bd.bd_fmc import _elegir_dia_ruta
+        dias = [(date(2027, 2, 3), 30), (date(2027, 2, 10), 8)]
+        self.assertEqual(_elegir_dia_ruta(dias)[0], date(2027, 2, 10))
+
+    def test_vacio_none(self):
+        from bd.bd_fmc import _elegir_dia_ruta
+        self.assertIsNone(_elegir_dia_ruta([]))
+
+
 CUENTA_ADMIN = {"_id": ObjectId(), "usuario": "ADMIN.X", "perfil": "ADMIN",
                 "nombre": "Admin", "regional": "TODOS", "activo": True}
 CUENTA_FMC = {"_id": ObjectId(), "usuario": "FMC.Y", "perfil": "CLIENTE_FMC",

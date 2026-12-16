@@ -1125,6 +1125,44 @@ Unificados al look del portal Mis Indicadores en **~25 archivos**: componentes c
 
 ---
 
+### 16 Diciembre 2026 (4) — Otros Costos: NUEVO submódulo de Indicadores; bandeja por ÁREA; fix telemetría 292
+
+Detalle técnico en `integrappi/README.md` y `integrapp-next/README.md` (secciones 2026-12-16):
+
+- **Nuevo submódulo «Indicadores» de Otros Costos** (`/IndicadoresOtrosCostos`, item `oc_indicadores` del hub; backend `GET /otros-costos/indicadores` en router nuevo `indicadores_otros_costos.py`). Tablero de gestión del flujo por **área** (Operativo → Aprobación → Trámite Vulcano → Pago): pendientes actuales con antigüedad y valor, tiempos por tramo (promedio/mediana sobre las pagadas del rango, reconstruidos desde la trazabilidad — sin cambios de esquema) y cuellos de botella (etapa más lenta, cola por área, rework de devoluciones). Rediseñado como dashboard SaaS (resumen ejecutivo, tarjetas de área seleccionables, skeletons, atajos 30d/90d/mes). Perfiles: los 7 del módulo; vista global del proceso. ⚠️ El router se registra ANTES que `ruta_otros_costos` en main.py (el catch-all `/{consecutivo}` se comería la ruta). **Deploy backend PRIMERO**.
+- **Bandeja de Otros Costos por ÁREA**: columna nueva «Área» (responsable actual: Operativo / Coordinador · Control / Analista / Financiero) y el filtro de la barra pasó de «Estado» a «Área» (también en el Excel; `?area=` compuesto en backend con estado+`tramite_vulcano`+`devolucion_info.etapa`). ⚠️ Trampa de conteo: el Excel abre una fila por CONCEPTO de costo — 105 solicitudes = 167 filas; el tablero cuenta solicitudes, no es divergencia.
+- **FIX `/telemetria/resumen`** (500 con rango de un mes, OperationFailure 292): eliminados los `$push` por evento en `por_usuario` (conteos `$sum` por usuario×evento y usuario×fecha) + `allowDiskUse=True` en todas las agregaciones del resumen. Contrato de respuesta idéntico. Deploy SOLO backend.
+
+---
+
+### 16 Diciembre 2026 (3) — Planeación FMC: rutas y ciudades en el tablero, permisos por nivel y ronda de UX
+
+Segunda jornada del módulo de Planeación (detalle técnico en `integrappi/README.md` y `integrapp-next/README.md`, secciones 2026-12-16):
+
+- **El calendario trabaja por RUTAS**: cada día muestra chips «RUTA · n» (color determinístico por ruta; máx 3 + «+n rutas», celdas aplanadas ~2 filas). Se arrastra la RUTA (no el paciente) y el Swal pregunta **cuántos pacientes mover** (default = todos los del grupo) → `POST /mover-varios`.
+- **Filtro por RUTAS** multi-selección (dropdown con búsqueda, estilo Power BI) que ofrece solo las rutas del **alcance CEDI**; migas con ✕ para quitar filtros.
+- **Día ampliado (doble clic)**: izquierda el día en grande con cada ruta y sus **CIUDADES** (municipio del catálogo) como chips arrastrables; derecha el calendario del mes como zona de soltar. Mover por ciudad vía `mover-varios` (`municipio`/`sin_ruta`/`sin_municipio`).
+- **Excel de planeación** (menú ⋮ Acciones, se genera en el cliente): UNA hoja «Planeación» con una fila por entrega — Fecha despacho DD/MM/AAAA, Cédula, Nombre, Sede, Dirección, Celular, CEDI, Ruta, Ciudad, Divipola, Estado, Nota; respeta mes y filtros.
+- **Niveles de acceso**: **OPERATIVO y CONTROL = visualizadores** (ven tablero, filtran, amplían día y exportan; sin drag & drop ni menú de escritura); **COORDINADOR igual que ANALISTA** (todo, incluida la semilla); ADMIN todo. Validado en el backend (`PERFILES_EDICION`/`PERFILES_SEMILLA`, 403 real).
+- **UX**: barra rediseñada (tarjeta de filtros Mes·CEDI·Rutas + un solo botón «⋮ Acciones» con todo dentro); sellos diagonales FESTIVO/DOMINGO y fondo gris tenue en no despachables; Lottie durante el movimiento; fix del Swal detrás de los modales (`swal2-container` z-index); gráficos redistribuidos según cantidad de CEDIs (1 → mitad centrado).
+- **Semilla**: solo ADMIN/ANALISTA/COORDINADOR con aviso de re-carga (`GET /ultima-semilla`, auditoría `origen: "semilla"`).
+- Tests FMC 59 OK. **Deploy backend PRIMERO** (tablero ampliado, mover-varios por ciudad, permisos y semilla son backend).
+
+### 16 Diciembre 2026 (2) — Paciente nuevo entra SOLO a su ruta (día con menos pacientes)
+
+- Al **crear** un paciente (modal de `/FmcPacientes`, portal del cliente o importador Excel), si su **ruta ya se atiende**, se agenda automáticamente al **día con MENOS pacientes de esa ruta** — el caso típico son las urbanas divididas en varios días del mes (regla del usuario). Empate → el día más temprano; solo se mira el primer mes con días (hoy → +62 días); **ruta sin días → no se inventa nada** (la primera fecha la pone Integra).
+- Helpers en `bd/bd_fmc.py` (`_elegir_dia_ruta` puro, `_autoasignar_fecha_ruta` individual, `_autoasignar_lote` batch para el Excel con conteos en memoria que reparten varios nuevos de la misma ruta). Auditoría `programacion` con `origen: "autoasignacion_ruta"` en la misma transacción. `POST /crear` devuelve `fecha_autoasignada` y el Swal del front informa el día (o que la ruta aún no tiene días).
+- Tests FMC 56 OK. Deploy backend PRIMERO.
+
+### 16 Diciembre 2026 — Planeación FMC: mover por lote con cantidad + semilla solo ADMIN/ANALISTA
+
+- **Mover por LOTE**: al soltar un chip en otro día, la herramienta **pregunta cuántos pacientes mover** (default 1) y mueve esa cantidad de la **misma ruta** del día origen (alfabético; excluye ENTREGADAS/CANCELADAS y colisiones). `POST /fmc/planeacion/mover-varios`; auditoría `edicion` por paciente con `origen: "planeacion_lote"`. Los avisos de domingo/festivo y tope van dentro del mismo diálogo de cantidad.
+- **Semilla del mes restringida a ADMIN/ANALISTA** (backend `POST /fmc/planeacion/importar-semilla` con `PERFILES_SEMILLA`; botón oculto para el resto): la semilla NACE los datos del mes — **una subida por mes** al arrancar la planeación; re-cargar es inofensivo (upsert) pero avisa «la subió X el Y» antes (`GET /ultima-semilla`, auditoría `origen: "semilla"`). El equilibrio fino se hace arrastrando, no re-cargando el Excel. Pacientes nuevos de mitad de mes: «Planificar por divipola» o expediente manual.
+- **Flujo del paciente nuevo** (quién le pone el primer día): lo crea el CLIENTE_FMC (o Integra) con su divipola → ruta/CEDI del catálogo; la PRIMERA fecha la pone solo Integra (planificar por divipola / expediente / semilla); de ahí «Generar mes siguiente» replica mes a mes. ⚠️ El generador NO descubre pacientes sin ninguna fecha — la primera nace por esas vías.
+- Refactor: la lógica del importador de programación vive en `_importar_programacion_impl` (fmc_pacientes.py) compartida por ambos flujos. Tests FMC 52 OK. Deploy backend PRIMERO.
+
+---
+
 ### 15 Diciembre 2026 — Nuevo módulo: Planeación de Entregas FMC (`/FmcPlaneacion`)
 
 Herramienta para que el equipo Integra **equilibre la carga de entregas FMC por día y por CEDI** (continúa el módulo `fmc` del 14-dic). Solo perfiles internos (CLIENTE_FMC → 403). Ver detalle técnico en `integrappi/README.md` y `integrapp-next/README.md` (2026-12-15).
@@ -1132,8 +1170,9 @@ Herramienta para que el equipo Integra **equilibre la carga de entregas FMC por 
 - **Tablero mensual** (`GET /fmc/planeacion/tablero?mes=AAAA-MM&cedi=`): todos los días del mes con conteos por CEDI + detalle de pacientes con su RUTA (JOIN al catálogo `fmc.divipolas`; sin catálogo agrupa `SIN CEDI`), topes y festivos. Router propio `rutas/fmc_planeacion.py` (no vive en fmc_pacientes.py por el catch-all `GET /{cedula}`).
 - **Gráficos por CEDI ampliables** (recharts): mini-gráficos con barra **apilada por RUTA** (un color por ruta — se ve cuántas rutas se atienden cada día) y modal ampliado con leyenda, línea del tope y clic en barra → pacientes del día (resalta el día en el calendario).
 - **Drag & drop** (HTML5 nativo, sin dependencia nueva): chips de paciente coloreados por ruta que se arrastran entre días del calendario. Confirmaciones si el destino es domingo/festivo o está sobre el tope; colisión de fecha → 409 y el chip vuelve. Auditoría `edicion` con `origen: "planeacion"` y nota «Movido en planeación: DD/MM → DD/MM».
-- **Topes por CEDI** (tabla nueva `fmc.topes_cedi`): pacientes/día por CEDI, 0 = sin tope. **Advertencia, NO bloqueo**: días sobre el tope en rojo y Swal al soltar.
-- **Generar mes siguiente** (`POST /generar-mes`): mismo día del mes (recorte 31/ene→28/feb); si cae **domingo o festivo colombiano** → siguiente día despachable (puede caer en 01/mar). **SÁBADOS SÍ se despachan** (decisión del usuario; vive en una línea, `_es_despachable`). **Dry-run** revisable (fechas corridas con motivo, omitidas) → aplicar sin duplicar (`ON CONFLICT DO NOTHING`). Festivos reutilizados de `indicadores_cliente.py`.
+- **Topes por CEDI** (tabla `fmc.topes_cedi`): pacientes/día por CEDI, 0 = sin tope. **Advertencia, NO bloqueo**: días sobre el tope en rojo y Swal al soltar. **(2026-12-16) Topes POR MES**: fila `'GEN'` = tope GENERAL heredado por cualquier mes sin tope propio; una fila `'YYYY-MM'` la pisa solo para ese mes (modificables mes a mes — decisión del usuario). PK compuesta (cedi, mes) con migración idempotente. **Semilla general** (valores del usuario): BAQ/CO04 **120** · CAL/CO05 **100** · BUC/CO06 **60** · FUN/CO07 **200** · MED/CO09 **80**. Los CEDIs se normalizan a CÓDIGO canónico (`_cedi_clave`: 'FUNZA'≡'CO07') en topes/advertencias/tablero; `GET /topes?mes=` devuelve los EFECTIVOS con `fuente` ('mes'|'general') y `tope_general`; `PUT /topes` acepta `mes` ('GEN' default). El tablero y las advertencias de mover usan el tope efectivo DEL MES de la fecha. Modal de topes con check «General (todos los meses)» y columna Origen.
+- **Generar mes siguiente** (`POST /generar-mes`): mismo día del **ANCLA** (ver abajo; recorte 31/ene→28/feb); si cae **domingo o festivo colombiano** → siguiente día despachable **SIN CRUZAR DE MES** (2026-12-16, decisión del usuario: si el corrido saldría del mes, RETROCEDE al último día despachable/hábil del mes — ej. 28/feb domingo → 27/feb sábado; nunca 01/mar). **SÁBADOS SÍ se despachan** (decisión del usuario; vive en una línea, `_es_despachable`). **Dry-run** revisable (fechas corridas con motivo — incluye «(último día hábil del mes)» —, omitidas) → aplicar sin duplicar (`ON CONFLICT DO NOTHING`). Festivos reutilizados de `indicadores_cliente.py`.
+- **Ancla de día `dia_ancla`** (columna nueva en `fmc.programacion_entregas`, 2026-12-16): el día "ideal" del paciente **viaja con la generación** — un 31 recortado a 30/abr vuelve a intentar el 31/may (sin deriva permanente). `/mover` y `/mover-varios` (drag & drop) la **re-escriben con el día destino** (mover = nueva intención, decisión del usuario). NULL (semilla/autoasignación) = el día de la propia fecha. El dry-run la expone por fila (`a_crear[].dia_ancla`).
 - **Semilla del mes**: el Excel del usuario (CEDULA + FECHA ENTREGA `DD/MM/AAAA` + NOTA opcional) entra por el importador de programación existente — sin endpoint nuevo.
 - **CEDIs POR NOMBRE y en orden fijo** (decisión del usuario): CO04→BARRANQUILLA…CO09→MEDELLIN (mapa de GestionPedidosV3P); orden FUNZA, BARRANQUILLA, CALI, MEDELLIN, BUCARAMANGA.
 - Menú: hijo `fmc_planeacion` bajo FMC en PROGRAMACIÓN. Tests backend `test_fmc_planeacion.py` (20). **Deploy backend PRIMERO**. Posdeploy: E2E con datos marcados `E2E` (⚠️ PG de Render con datos reales) y definir los topes reales por CEDI.
