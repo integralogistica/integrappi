@@ -483,6 +483,42 @@ async def tope_guardar(req: TopeRequest):
 
 
 # ── Mover una entrega (drag & drop) ───────────────────────────────────────────
+# ── Regla de alcance del movimiento (2026-12-17, decisión del usuario) ────────
+# En la planeación solo se puede mover una entrega hasta 3 DÍAS DESPACHABLES de
+# distancia de su fecha actual (del 5 al 9 ene-2027 son 4 días despachables →
+# prohibido). Los DOMINGOS y FESTIVOS del rango NO cuentan (ajuste del mismo
+# día: cruzar un domingo largo no consume alcance). Es un límite de equilibrio
+# fino: mover lejos es re-planeación, no ajuste.
+MAX_DIAS_MOVIMIENTO = 3
+
+
+def _distancia_despachable(f_origen: date, f_destino: date, festivos: set) -> int:
+    """Días DESPACHABLES entre las dos fechas caminando de a 1 día: cuenta cada
+    paso que cae en un día despachable (sábados sí; domingos/festivos no),
+    excluye el origen e incluye el destino. Puro, testable."""
+    paso = 1 if f_destino >= f_origen else -1
+    n, d = 0, f_origen
+    while d != f_destino:
+        d += timedelta(days=1) * paso
+        if _es_despachable(d, festivos):
+            n += 1
+    return n
+
+
+def _validar_distancia(f_actual: date, f_nueva: date) -> None:
+    """422 si el movimiento supera MAX_DIAS_MOVIMIENTO días DESPACHABLES."""
+    festivos = _festivos_rango(min(f_actual.year, f_nueva.year), max(f_actual.year, f_nueva.year))
+    dias = _distancia_despachable(f_actual, f_nueva, festivos)
+    if dias > MAX_DIAS_MOVIMIENTO:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Solo se puede mover hasta {MAX_DIAS_MOVIMIENTO} días de distancia "
+                   f"(sin contar domingos ni festivos): "
+                   f"del {f_actual.strftime('%d/%m')} al {f_nueva.strftime('%d/%m')} "
+                   f"son {dias} días despachables.",
+        )
+
+
 @router.post("/mover")
 async def mover(req: MoverRequest):
     """Mueve una entrega a otro día. La misma lógica de ``/programacion/editar``
@@ -501,6 +537,7 @@ async def mover(req: MoverRequest):
                 actual = cur.fetchone()
                 if not actual:
                     raise HTTPException(status_code=404, detail="Fecha de entrega no encontrada.")
+                _validar_distancia(actual["fecha_entrega"], fecha_nueva)
                 if fecha_nueva == actual["fecha_entrega"]:
                     return {"mensaje": "Sin cambios: la entrega ya está en esa fecha.",
                             "programacion": _serializar_prog(dict(actual))}
@@ -603,6 +640,7 @@ async def mover_varios(req: MoverVariosRequest):
 
     f_origen = _parsear_fecha(req.fecha_origen, "La fecha origen")
     f_destino = _parsear_fecha(req.fecha_destino, "La fecha destino")
+    _validar_distancia(f_origen, f_destino)
     if f_origen == f_destino:
         raise HTTPException(status_code=422, detail="Las fechas de origen y destino son la misma.")
     if req.cantidad < 1:

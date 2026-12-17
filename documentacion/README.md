@@ -1125,6 +1125,18 @@ Unificados al look del portal Mis Indicadores en **~25 archivos**: componentes c
 
 ---
 
+### 17 Diciembre 2026 — Planeación FMC: ronda de UX (gráfico ampliado, día ampliado, skeleton)
+
+Detalle técnico en `integrapp-next/README.md` (secciones 2026-12-17). **Deploy SOLO frontend**:
+
+- **Gráfico ampliado por CEDI gana FILTRO DE RUTA** (dropdown; deja el gráfico solo con las barras de la elegida, escala y tope recalculados, chip con su color) y **clic en una barra abre abajo el MISMO panel del día ampliado** — rutas/ciudades arrastrables + calendario para soltar. Refactor: el cuerpo del día ampliado vive en `PanelDia.tsx` compartido por ambos.
+- **Fix scroll del día ampliado**: el modal ya no scrollea en bloque; cada columna scrollea independiente y el calendario queda FIJO siempre visible durante el drag (antes, con muchas rutas, el destino quedaba fuera de vista).
+- **Días no despachables en ROJO en el eje X** de los mini-gráficos y el ampliado (domingo/festivo se ve de un golpe dónde no arrastrar) y **sombreados de verdad** en el calendario del panel (bug de especificidad CSS los dejaba blancos; tinte rojo suave + número rojo).
+- **Tooltip del gráfico ordenado** de mayor a menor cantidad de pacientes; números del eje X separados de la raya.
+- **Jerarquía de números en las celdas**: el número del día pasa a secundario (pequeño, gris) y el contador de pacientes es el protagonista — no se confunden.
+- **Skeleton de carga** de la página (shimmer, mismo layout de gráficos + calendario) y las re-consultas (mes/filtros) dejan el tablero pintado en vez del texto «Cargando…».
+- **Alcance máximo de 3 DÍAS DESPACHABLES por movimiento**: no se puede mover una entrega a más de 3 días despachables de su fecha actual (del 5 al 9 ene-2027 = 4 → prohibido); **los domingos y festivos del rango NO cuentan** (cruzar un domingo largo no consume alcance). Validación REAL en backend (`/mover` y `/mover-varios`, 422); en el frontend las celdas fuera de alcance se atenúan durante el arrastre y no aceptan el drop. NO aplica a `programacion/editar`, `planificar-divipola` ni `generar-mes`. **Deploy backend PRIMERO**.
+
 ### 16 Diciembre 2026 (4) — Otros Costos: NUEVO submódulo de Indicadores; bandeja por ÁREA; fix telemetría 292
 
 Detalle técnico en `integrappi/README.md` y `integrapp-next/README.md` (secciones 2026-12-16):

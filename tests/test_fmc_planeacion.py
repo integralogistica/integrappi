@@ -389,6 +389,19 @@ class TestRouterPlaneacion(unittest.TestCase):
                              headers=self._headers(CUENTA_ADMIN))
         self.assertEqual(r.status_code, 404)
 
+    def test_mover_mas_de_3_dias_422(self):
+        # La entrega está el 2027-01-05; moverla al 09 (4 días) queda prohibido.
+        cur = CursorCola(fetchone=[
+            {"id": 1, "cedula": "12345678", "fecha_entrega": date(2027, 1, 5),
+             "estado": "PROGRAMADA", "nota": ""},
+        ])
+        self._fakear(cur)
+        r = self.client.post("/fmc/planeacion/mover",
+                             json={"id": 1, "fecha_nueva": "2027-01-09"},
+                             headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("3 días", r.json()["detail"])
+
     # ── Topes (por mes desde 2026-12-16: GEN = general heredable) ─────────────
     def test_tope_negativo_422(self):
         self._fakear(CursorCola())
@@ -492,6 +505,50 @@ class TestRouterPlaneacion(unittest.TestCase):
                              json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-06", "cantidad": 0},
                              headers=h)
         self.assertEqual(r.status_code, 422)   # cantidad < 1
+
+    # ── Alcance máximo 3 días DESPACHABLES (2026-12-17; domingos y festivos
+    #    del rango NO cuentan — ene-2027: 1=festivo vie, 3=dom) ────────────────
+    def test_mover_varios_mas_de_3_dias_422(self):
+        self._fakear(CursorCola())
+        h = self._headers(CUENTA_ADMIN)
+        # 5 → 9 de enero: 6,7,8,9 todos despachables = 4 días → prohibido.
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-05", "fecha_destino": "2027-01-09",
+                                   "ruta": "R1", "cantidad": 2},
+                             headers=h)
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("sin contar domingos ni festivos", r.json()["detail"])
+        # Hacia atrás también (9 → 4 de enero: 5 despachables).
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-09", "fecha_destino": "2027-01-04",
+                                   "ruta": "R1", "cantidad": 2},
+                             headers=h)
+        self.assertEqual(r.status_code, 422)
+        # 3 despachables exactos (5 → 8) SÍ se permite: llega a ejecutar la consulta.
+        cur = CursorCola(fetchall=[[], [], [], []])
+        self._fakear(cur)
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-05", "fecha_destino": "2027-01-08",
+                                   "ruta": "R1", "cantidad": 2},
+                             headers=h)
+        self.assertEqual(r.status_code, 200)
+
+    def test_mover_varios_domingo_no_cuenta(self):
+        # 7 → 11 de enero: en el camino está el DOMINGO 10 — no cuenta, así que
+        # son 3 despachables (8, 9 y 11) → PERMITIDO.
+        cur = CursorCola(fetchall=[[], [], [], []])
+        self._fakear(cur)
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-07", "fecha_destino": "2027-01-11",
+                                   "ruta": "R1", "cantidad": 2},
+                             headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
+        # Y el festivo del 1-ene tampoco: 4 → 1 son 2 despachables (3 es domingo).
+        r = self.client.post("/fmc/planeacion/mover-varios",
+                             json={"fecha_origen": "2027-01-04", "fecha_destino": "2027-01-01",
+                                   "ruta": "R1", "cantidad": 2},
+                             headers=self._headers(CUENTA_ADMIN))
+        self.assertEqual(r.status_code, 200)
 
     def test_mover_varios_lote_y_colision(self):
         cur = CursorCola(fetchall=[
