@@ -123,8 +123,13 @@ class PrecedenciaCitaOTTests(unittest.TestCase):
         return fila
 
     def test_cita_manual_gana_sobre_agendadas(self):
-        """Agendada 2026-11-01 (vencida) + manual 2026-11-15 → cumple con la manual."""
-        fila = self._calcular(agendadas={"999123": "2026-11-01"}, manuales={"999123": "2026-11-15"})
+        """Agendada 2026-11-01 (vencida) + manual 2026-11-15 → cumple con la manual.
+        (2026-12-18) El mapa manual ahora trae el doc {fecha, hora_inicio,
+        hora_fin}; sin hora_llegada en la fila, la franja no participa."""
+        fila = self._calcular(
+            agendadas={"999123": "2026-11-01"},
+            manuales={"999123": {"fecha": "2026-11-15", "hora_inicio": "08:00", "hora_fin": "12:00"}},
+        )
         self.assertEqual(fila["ot"], 1)
         self.assertEqual(fila["origen_promesa"], "CITA")
         self.assertEqual(fila["cita_entrega"], "2026-11-15")
@@ -150,7 +155,7 @@ class PrecedenciaCitaOTTests(unittest.TestCase):
 
     def test_manual_con_fecha_basura_cae_a_agendadas(self):
         """Fecha manual no evaluable (None-safe) → degrada a citas_agendadas."""
-        fila = self._calcular(agendadas={"999123": "2026-11-01"}, manuales={"999123": "ELIMINADA"})
+        fila = self._calcular(agendadas={"999123": "2026-11-01"}, manuales={"999123": {"fecha": "ELIMINADA"}})
         self.assertEqual(fila["ot"], 0)
         self.assertIsNone(fila["cita_entrega"])
 

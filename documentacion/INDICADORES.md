@@ -8,6 +8,56 @@ Local: `http://localhost:3000/integrapp/indicadores`
 
 ---
 
+## 0. Cambios del 2026-12-18 (sesión completa — detalle en las secciones)
+
+1. **`hora_llegada`** (columna « Hora  Llegada » del informe TMS) cargada por
+   el **Bot 001** (TEXT + ALTER idempotente + CAMPOS_ACTUALIZAR) — la necesita
+   la franja. ⚠️ La columna debe existir en PG ANTES del backend.
+   **Backfill ene–ago 2026 ejecutado** (16/16 OK, ~20k filas,
+   `AGENTE IA/Bot 001/backfill_2026_ene_ago.log`). ⏳ Las horas vienen del
+   período del bug de Siscore → plan pendiente en `correccion.md`.
+2. **Franja de la cita**: el **ajustado mide POR DÍA** (mismo día = cumple;
+   fuera de franja = chip/columna informativa ⏰). En el **ácido** la fuera de
+   franja es el segmento **«No cumplieron cita»** (incumplimiento evaluable).
+   Gabela: inicio == fin → +3h. Fila: `no_cumplio_cita`, `franja_cita`,
+   `hora_llegada`.
+3. **Toggle global «OT: Ajustado | Ácido»** en el panel de filtros (segmento
+   verde `DC-segmentoOT`): afecta TODO el dashboard. Ácido = medición estricta
+   (promesa de TARIFA + franja al detalle). Backend: fila `ot_acido`/
+   `ot_acido_vencida`/`fecha_promesa_tarifa`, series `serie_*_acida`,
+   `ot_por_*_acida`, resumen `ot_acido_*`.
+4. **Dos «On Time por período» lado a lado ≥1200px** (`DC-otDualGrid`, ejes X
+   al mismo nivel): «· Fecha despacho» (con drill-down/Excel) y «· Fecha
+   promesa» GEMELO (`serie_mensual_promesa`/`serie_diaria_promesa`, sin
+   drill-down).
+   **Leyenda de estados en ambos** (`renderLeyendaOT`) y la leyenda-filtro
+   también acota **ciudad/destinatario** y el modal de destinatario.
+5. **«Devolución total» = estado propio** teal #0E7490 (antes dentro de «Con
+   novedad»; sigue contando como cumplida — el % no cambia).
+6. **Modal del destinatario**: clic en barra → **tabla de entregas directa**
+   (el desglose «Por cliente» es vista opcional; clic en cliente filtra la
+   tabla). Apertura directa del detalle día+estado al clic en segmento diaria.
+7. **Panel de filtros rediseñado** (BI-style, una fila, etiquetas arriba,
+   verde corporativo) + **chips de filtros activos** «Categoría: valor»
+   (incluido el filtro de Estados) removibles UNO a UNO + «Limpiar filtros»;
+   miga SOLO navegación. Pestaña «Trazabilidad» → **«Consulta tu guía»**
+   (orden Gerenciales → Consulta tu guía → Operación).
+8. **Pestaña Operación**: card **↩ Devoluciones totales** (sección
+   `devoluciones` de `/pendientes`); card «No aplica» ELIMINADA.
+9. **Excel del OT**: sin «F. Cita» en **NINGÚN** export de OT (gráfico,
+   detalle del día y destinatario usan `filaOTExcel`; el informe general la
+   conserva), con «Hora llegada» junto a F. Entrega, **«Lead time»**
+   (`dias_promesa`; la tabla visible dice «Días base de promesa»),
+   «Franja cita», «Cumplió (ácido)» y
+   «F. Promesa tarifa»; hoja ① con los DOS % (ajustado y ácido). Las tablas
+   de los modales (detalle día y destinatario) también muestran «H. llegada».
+10. **Deploy: Bot 001 → backend → frontend** (varios cambios leen campos
+    nuevos del payload; el frontend degrada, el backend NO sin la columna PG).
+
+---
+
+---
+
 ## 1. Visión general
 
 Cada módulo de indicadores es un dashboard independiente que cuelga del menú
@@ -259,10 +309,14 @@ con `<DashboardCliente clienteId="<id>" />`.
       LA DEVOLUCION TOTAL POR MOTIVO DE ORDEN VE'; **'DEVOLUCION
       DIGITALIZADA' NO entra** — es la devolución ya surtida, con entrega) →
       `ot=1` + `cumple_novedad` + flag `devolucion_total` en la fila. Fuera
-      de `en_proceso` del resumen y de `/pendientes`; el panel 🚛 de Monitor
-      tampoco sale (no hay viaje que seguir). Chips: «↩ Devolución total»
-      (Trazabilidad), «↩ Dev.Tot.» (tablas) y Excel «SÍ (devolución
-      total)». Tests: `tests/test_ot_pendientes.py` (15).
+      de `en_proceso` del resumen; el panel 🚛 de Monitor tampoco sale (no
+      hay viaje que seguir). Chips: «↩ Devolución total» (Trazabilidad),
+      «↩ Dev.Tot.» (tablas) y Excel «SÍ (devolución total)». Tests:
+      `tests/test_ot_pendientes.py` (15). **(2026-12-18) GRÁFICO: estado
+      PROPIO «Devolución total» (teal #0E7490)** — antes iba metida en «Con
+      novedad»; sigue contando como cumplida (el % no cambia). En
+      `/pendientes` tiene sección propia `devoluciones` (card ↩ de la
+      pestaña Operación).
     - **Veredicto** (BK): **(2026-11-11, fix 801226437) la CITA se consulta
       ANTES del «sin promesa → No aplica»** — hay guías con cita cuyo destino
       no está en `tiempos_entrega` ('DISFARMA CEDI BOGOTÁ', nombre de sitio) y
@@ -349,19 +403,22 @@ verde, resto ámbar), fechas **DD-MM-AAAA**, footer «Mostrando X de Y» + botó
 `/cajas` (el gráfico OT lo necesita) y en cada "Filtrar".
 
 **Gráfico "🎯 On Time por período":** `BarChart` **apilado** con toggle Mensual/Diario
-propio. **Bucket = FECHA DE EMISIÓN**. **Segmentos = 6 (`SEGMENTOS_OT`, definición
-única para barras/leyenda/tooltip)**: verde **Cumplieron** (entregadas a tiempo),
-rojo **No cumplieron** (entregadas tarde), morado **Con novedad** (auto-cumplen:
-reporte de Siscore, justificada manual, guía ANULADA, DEVOLUCIÓN TOTAL y —
-2026-11-11, regla final del usuario — novedades TMS **REHUSADO/REPROGRAMADO
-CON fecha de entrega** (el caso cerró; sin entrega van a Pendientes)),
-ámbar **Pendientes** y naranja **Pendientes vencidas** (2026-11-10: guías EN CURSO
-sin fecha de entrega — ya NO se juzgan contra HOY; quedan FUERA del % OT y `ot`
-viaja null con `ot_pendiente`/`ot_pendiente_vencida`; incluye REHUSADO/
-REPROGRAMADO sin entrega, 17 guías Kabi),
-gris **No aplica** (sin
-promesa evaluable, fuera del %). El % OT = (cumplieron + conNovedad)/evaluables
-(conNovedad ya incluidos en evaluables, backend `_serie_ot`). ⚠️ Con este cambio
+propio. **Bucket = FECHA DE EMISIÓN** (en el TÍTULO: «· Fecha despacho»,
+2026-12-18). **Segmentos = 7 base + «No cumplieron cita» (solo ácido)**:
+verde **Cumplieron**, rojo **No cumplieron**, morado **Con novedad** (novedad
+TMS/justificada/anulada: auto-cumplen), teal **#0E7490 Devolución total**
+(2026-12-18: **estado propio** — antes iba metida en «Con novedad»; sigue
+contando como cumplida, el % NO cambia, solo gana visibilidad; bucket
+`devolucionTotal`, resumen `ot_devolucion_total`, `devolucion_total` por
+grupo en `_ot_por_campo`), ámbar **Pendientes**, naranja **Pendientes
+vencidas** (2026-11-10: guías EN CURSO sin fecha de entrega — ya NO se
+juzgan contra HOY; quedan FUERA del % OT y `ot` viaja null con
+`ot_pendiente`/`ot_pendiente_vencida`; incluye REHUSADO/
+REPROGRAMADO sin entrega, 17 guías Kabi), gris **No aplica**. Rosa
+**#DB2777 No cumplieron cita** entra SOLO en modo ácido (ver toggle).
+El % OT = (cumplieron + conNovedad + devolucionTotal)/evaluables
+(todos ya incluidos en evaluables, backend `_serie_ot`; con «No cumplieron
+cita» en el denominador cuando el modo ácido lo trae). ⚠️ Con este cambio
 el % de períodos con guías en curso DIVERGE deliberadamente del Excel del área
 (las entregadas siguen cuadrando). Badge con el rango de
 filtros (el badge «% OT total» junto al título se QUITÓ 2026-10-30 a pedido del
@@ -373,6 +430,54 @@ Tooltip con los segmentos >0, evaluables y %. En tablas/modales el chip «🕒 P
 PENDIENTE / PENDIENTE (VENCIDA) sin «Días vs Promesa», y en la consulta de guía
 (Trazabilidad) chip «🕒 Pendiente» / «🕒 Pendiente (vencida)» (payload.ot.pendiente).
 Tests: `tests/test_ot_pendientes.py` (5).
+
+**Toggle «OT ajustado / OT ácido» (2026-12-18, GLOBAL):** switch «OT:
+Ajustado | Ácido» en el **panel de filtros** (junto a Filtrar; aplica AL
+INSTANTE, sin re-fetch — las series gemelas ya viajan del backend). Afecta
+**TODO el dashboard**: OT por período (despacho), On Time vs meta, tacómetro,
+ciudad/destinatario y el modal de destinatario (`segmentoDeFila` lee el modo
+→ el detalle y los exports clasifican igual que lo visible). De primeras va
+el **AJUSTADO** (oficial: la cita manda, **medida POR DÍA** — sin segmento de
+franja); el **ÁCIDO** es la medición **ESTRICTA**: todo juzgado
+contra la promesa de TARIFA **y la franja de la cita al detalle** — la
+entrega del día de la cita tras el cierre de franja cae en el segmento
+**«No cumplieron cita»** (rosa #DB2777, incumplimiento evaluable que baja el
+%; SOLO existe en ácido — `segmentosOTVista` agrega el segmento al modo).
+Novedades siguen auto-cumpliendo en ambos; pendientes vencen contra la tarifa
+en el ácido. Backend: fila `ot_acido`/`ot_acido_vencida`/`fecha_promesa_tarifa`
+(el veredicto oficial `ot` NO cambia), series `serie_*_acida` (con
+`noCumplieronCita`), `ot_por_*_acida` (con `no_cumplieron_cita`), resumen
+`ot_acido_*` (incl. `ot_acido_no_cumplen_cita`). El **Excel del OT lleva los
+DOS**: hoja ① con «% OT» (modo activo) + «% OT ajustado/ácido» (el otro) y
+hoja ② con «Cumplió (ácido)» (la fuera de franja = «NO (fuera de tiempo)»)
++ «F. Promesa tarifa». El switch se oculta si el backend no envía la serie
+(**backend PRIMERO**). Tests: `test_ot_acido_*` (3) + los de franja.
+
+**(mismo día)** Ejes X de los dos «On Time por período» al MISMO nivel:
+`.DC-otDualGrid .IG-graficoHeader { min-height: 48px }` (el de despacho tiene
+botón de Excel más alto y corría el plot). Backfill ene–ago 2026 con el bot
+(2026-12-18, log `backfill_2026_ene_ago.log`) para llenar origen/dpto/fecha
+de carga del histórico y que el ácido calcule sobre promesas de tarifa
+completas — ⚠️ esas horas_llegada quedaron del período del bug de Siscore
+(irrelevantes para el ácido; el plan de `correccion.md` las refresca).
+
+**Gráfico gemelo «🎯 On Time por período» por FECHA DE PROMESA (2026-12-18):**
+ambos gráficos OT viven en un grid `DC-otDualGrid` — **lado a lado en
+pantallas ≥1200px**, apilados debajo; la fecha que bucketea cada uno viaja en
+SU título («· Fecha despacho» / «· Fecha promesa»). El gemelo ubica cada guía
+en la **fecha contra la que SE JUZGÓ** (la cita si la hay, si no la promesa de
+tarifa/fallback). Backend: `_serie_ot(minimas, largo, campo="fecha_promesa")` →
+`serie_mensual_promesa`/`serie_diaria_promesa` en el payload de `/guias`
+(las guías sin promesa evaluable no tienen fecha → no bucketean en esta
+serie). Vista propia Mensual/Diario (`vistaOTPromesa`) y **comparte el filtro
+de leyenda** (`segSelOT`) y el tooltip (fábrica `hacerTooltipOT`). **Ambos
+gráficos renderizan la leyenda de estados** (helper `renderLeyendaOT(id,
+pista)`): mutan el MISMO `segSelOT` → filtrar en uno filtra el otro (y de paso
+ciudad/destinatario y el modal de destinatario); **sin**
+drill-down/zoom/Excel (el detalle del otro gráfico está anclado a fecha de
+despacho). Con backend viejo el gráfico muestra «No hay guías con fecha de
+promesa evaluable» (campos ausentes) — **deploy backend PRIMERO**. Test:
+`test_serie_por_fecha_de_promesa`.
 
 ### Novedades Justificadas OT (2026-10-29)
 
@@ -402,8 +507,9 @@ horaria** (hora inicio/fin en la que el cliente puede recibir). La fecha
 registrada **GANA sobre `citas_agendadas`** en `_calcular_ot_filas`
 (`_mapa_citas_entrega`, cache `_CACHE_TABLAS` igual que las demás tablas) —
 si el TMS/Excel dice 8-nov y acá se registra 9-nov, el OT juzga con el 9-nov.
-Borrada la manual → vuelve a la agendada. La franja es SOLO informativa (el
-OT compara dates). `origen_promesa` sigue siendo «CITA» (el frontend compara
+Borrada la manual → vuelve a la agendada. La franja NO cambia el veredicto
+ajustado (mide por día) — castiga solo en el modo ácido (ver §«Cita con
+FRANJA HORARIA»). `origen_promesa` sigue siendo «CITA» (el frontend compara
 ese literal en 10+ sitios); la fila lleva `cita_entrega` (fecha manual) y
 `fecha_cita_usada` (la cita con la que SE juzgó, manual o agendada).
 
@@ -436,7 +542,20 @@ ese literal en 10+ sitios); la fila lleva `cita_entrega` (fecha manual) y
   pinta el panel verde «📅 Cita de entrega: {fecha} · {franja}» (con las
   re-agendas colapsadas) y el detalle del chip OT muestra la CITA real usada
   (antes ponía la promesa con etiqueta «cita»).
-- **Ubicación del vehículo en curso (2026-11-09)**: si la guía consultada NO está
+- - **(2026-12-18) Trazabilidad con los DOS OT + panel de resumen REDISEÑADO**:
+  el resumen de la consulta son TRES bloques sobre superficie neutra (sin
+  degradado verde, emojis → iconos react-icons): **Destino** (nombre
+  normalizado a Title Case —el TMS manda TODO EN CAPS—, tags discretas
+  ciudad/placa/recibió), **Estado actual** (badge protagonista + fecha debajo
+  + ETA como tag) y **Cumplimiento de entrega** (fechas compartidas UNA vez —
+  entrega+hora, cita/promesa, franja, y **retraso calculado vs la franja**
+  cuando incumplió— más DOS TARJETAS PARALELAS «OT ajustado | OT ácido» con
+  verde/rojo según cumple/incumple; la explicación completa vive en el
+  `title` de cada tarjeta). `payload.ot` expone `ot_acido`/`ot_acido_vencida`/
+  `fecha_promesa_tarifa`/`franja_cita`; con backend viejo solo aparece la
+  tarjeta ajustada. Responsive: 3 columnas ≥1024 → 2 (OT a fila completa) →
+  apilado en móvil. **Backend PRIMERO**.
+**Ubicación del vehículo en curso (2026-11-09)**: si la guía consultada NO está
   entregada y tiene placa, el backend adjunta `payload.vehiculo` desde la **API
   Monitor de Mayasoft** (`Funciones/monitor_ws.py`; contrato `integrappi/api
   monitor.pdf`): `{ok, existe, vehiculo{placa, manifiesto, estado_viaje, conductor,
@@ -486,6 +605,41 @@ ese literal en 10+ sitios); la fila lleva `cita_entrega` (fecha manual) y
   en el mismo dep del panel 🚛.
 - Perfiles ADMIN/ANALISTA/COORDINADOR/CONTROL/OPERATIVO (2026-11-11: entró
   ANALISTA — backend `PERFILES_CITAS`, gate de la página y menú MedicalCare).
+
+### Cita con FRANJA HORARIA — informativa en el AJUSTADO, segmento en el ÁCIDO (2026-12-18, regla FINAL)
+
+> ⚠️ **Regla final del área (iterada 2× el mismo día)**: el **OT ajustado mide
+> POR DÍA** — la entrega del MISMO día de la cita CUMPLE sin importar la
+> franja (la implementación inicial que bajaba el % en el ajustado fue
+> revertida). La franja castiga SOLO en el **modo ácido**: ahí la fuera de
+> franja es el segmento **«No cumplieron cita»** (incumplimiento evaluable
+> que baja el %). En el ajustado queda **informativa**: columna «Franja cita»,
+> chip ⏰ «✓ 1 fuera de tiempo», Excel «SÍ (fuera de tiempo…)» y el detalle
+> de la Trazabilidad; en ácido el chip es «⏰ ✗ 0 fuera de tiempo».
+
+`(2026-12-18)` La franja se CONOCE cuando hay cita **manual con franja** y la
+guía trae **`hora_llegada`** (columna « Hora  Llegada » del CSV del TMS — la
+carga el **Bot 001** como TEXT; el histórico previo queda sin el dato,
+degradación segura). NUNCA cambia los veredictos (`ot`/`ot_acido`):
+
+- **`_mapa_citas_entrega`** proyecta `{fecha, hora_inicio, hora_fin}`. Solo
+  la cita MANUAL (citas_entrega) tiene franja.
+- **Gabela**: franja con inicio == fin (07:00 a 07:00) → fin efectivo =
+  inicio + 3h (tope 23:59). `_franja_efectiva`/`_minutos_hora` (parseo
+  defensivo: 'HH:MM'/'HH:MM:SS', basura → None).
+- **Marca**: entrega el MISMO día de la cita con hora_llegada > fin efectivo
+  → **`no_cumplio_cita = True`** (ot sigue 1). La fila viaja con la marca +
+  **`franja_cita`** (la franja como se midió, gabela incluida) +
+  `hora_llegada`.
+- **Clasificación**: `_serie_ot`/`_ot_por_campo` SOLO en `acido=True`
+  enrutan la marca al segmento `noCumplieronCita`/`no_cumplieron_cita`
+  (evaluable); en el ajustado la clave viaja en 0. Resumen:
+  `ot_no_cumplen_cita` (ajustado, conteo informativo) y
+  `ot_acido_no_cumplen_cita` (evaluable del % ácido).
+- ⚠️ **Orden de deploy**: el SELECT de `hora_llegada` (`guias_minimas_cliente`
+  + `_COLUMNAS_PAGINA`) rompe si la columna no existe en PG → correr el Bot
+  001 una vez (o el `ALTER TABLE ... ADD COLUMN IF NOT EXISTS "hora_llegada"
+  TEXT` manual) ANTES de desplegar el backend.
   ⚠️ Cada escritura limpia
   `_CACHE_GUIAS` **Y** la entrada `citas_entrega` de `_CACHE_TABLAS`
   (`_limpiar_caches_ot` del router) — sin eso el cambio tarda hasta 10 min en
@@ -556,7 +710,11 @@ decía entrega, stale desde 2026-10-29.)
 = UNA fila del día; hoja ② solo las guías emitidas ese día, recorte client-side por
 `fecha_emision`) y el **filtro de leyenda** (hoja ① con columnas solo de los segmentos
 seleccionados; hoja ② filtrada por `segmentoDeFila`). La trazabilidad NO aplica — el
-gráfico siempre es del período.
+gráfico siempre es del período. **(2026-12-18) Los Excel de OT van SIN la
+columna «F. Cita» en NINGUNO** (gráfico, detalle del día y destinatario usan
+`filaOTExcel`; el informe general la conserva) y llevan la columna
+**«Lead time»** (`dias_promesa`, renombrada así a pedido del área — antes
+«Días base de promesa» —; días originales del destino, informativo).
 
 **Interacciones OT + filtros (2026-10-29, tarde):**
 - **Zoom por clic en barra**: en vista Mensual, clic en una barra mensual (`clicBarraOT`,
@@ -591,7 +749,22 @@ gráfico siempre es del período.
   recharts SÍ pasa) acotada ~18-28px. Sin eso el rect de hit de cada etiqueta
   cubría la columna entera y el del ÚLTIMO tick (la fila de arriba) se pintaba
   encima: tocar «Cumplieron» disparaba «Con novedad» (fix misma tarde).
-- **Detalle del día (2026-10-30; MODAL desde la misma fecha)**: en el zoom de
+- **Detalle del día (2026-10-30; MODAL desde la misma fecha)**: (2026-12-18) la
+  tabla y su Excel ganaron la columna de días base = `dias_promesa`
+  (los días ORIGINALES del destino con que se armó la promesa — cuando gana la
+  CITA la promesa se sobreescribe pero este valor conserva los días base;
+  ⚠️ NO es `dias_cm`, columna dormida del Excel viejo con otro significado;
+  **en el Excel se llama «Lead time»** — la tabla visible mantiene «Días base
+  de promesa») y
+  **«Franja cita»** = `franja_cita` (la franja con que SE JUZGÓ), además del
+  chip ⏰ «Fuera de tiempo» para «No cumplieron cita» (`chipOTFila`, helper
+  compartido por las 3 tablas). **Apertura DIRECTA (2026-12-18)**: el clic en
+  un SEGMENTO de la barra apilada en vista Diario abre el modal de ese día+
+  estado SIN pasar por las barras horizontales del zoom (`clicSegmentoOT` en
+  cada `<Bar>`; el día viaja explícito a `abrirDetalleSegmento` porque
+  `setDiaOT` aún no se refleja en el estado — y el useEffect de cierre compara
+  `diaDetalleOT` vs `diaOT` para no matar la apertura directa). En vista
+  Mensual el clic sigue haciendo zoom de mes. En el zoom de
   día, clic en una barra-segmento abre un **modal** (`.DC-modalFondo` overlay +
   `.DC-modalCard` centrada 1000px, cierre con ✕, clic en el fondo o Escape) con
   la tabla de guías de ese día + segmento (`abrirDetalleSegmento`): título con el
@@ -628,26 +801,58 @@ gráfico siempre es del período.
   activo con filtro = borde + tinte de SU color (`${color}80/14`); inactivo =
   atenuado 42%. En **móvil** la leyenda es **colapsable** (`DC-otLeyendaToggle`,
   patrón de `filtrosAbiertos`: arranca cerrada ≤768px, ahorra ~140px) con resumen
-  «N de 8 visibles». Las instrucciones quedaron SEPARADAS (`DC-otLeyendaInfo`):
-  izq. «Toca un estado para filtrar» / «↺ Ver todos»; der. la acción de barra según
-  vista; «por fecha de emisión» pasó al header del gráfico (`DC-otCtx`). **Persiste**
+  «N de M visibles» (dinámico: 7 base, 8 con ácido). Las instrucciones quedaron
+  SEPARADAS (`DC-otLeyendaInfo`): izq. «Toca un estado para filtrar» / «↺ Ver
+  todos»; der. la acción de barra según vista; «(2026-12-18) la fecha que
+  bucketea viaja en el TÍTULO del gráfico («· Fecha despacho»/«· Fecha
+  promesa»). **Persiste**
   al cambiar Mensual ↔ Diario ↔ Día y al re-filtrar (estado `segSelOT`, como el
-  zoom de día: puramente visual, no viaja en ningún fetch). El tooltip con filtro
+  zoom de día: no viaja en ningún fetch). **(2026-12-18) La leyenda ya NO es solo
+  visual: TAMBIÉN acota los gráficos de abajo** (ciudad/destinatario) y el modal
+  de clientes del destinatario — `filtrarOTCampo` recalcula client-side los
+  conteos por grupo solo con los segmentos evaluables seleccionados (mismo %
+  del tooltip; grupos sin evaluables en la selección desaparecen y se
+  re-ordenan por el % recalculado; selección que no toca evaluables no cambia
+  nada). El tooltip con filtro
   activo muestra «Selección: X de Y total» y el % OT recalculado sobre los
   segmentos OT seleccionados (si la selección no toca evaluables, el % no se
   muestra); la etiqueta encima de la pila pasa a `totalSel` (suma de la
   selección). **El Excel del OT SÍ respeta el filtro de leyenda** (2026-10-30):
   hoja ① con columnas solo de los segmentos seleccionados y hoja ② filtrada
   por segmento (`segmentoDeFila`, espejo frontend de `_serie_ot`).
+- **Panel de filtros rediseñado (2026-12-18, BI-style)**: UNA fila compacta en
+  escritorio con **etiquetas ARRIBA** de cada selector (uppercase 0.62rem
+  gris), alturas unificadas 34px, anchos por contenido (Año angosto, Cliente
+  final flexible) y **verde corporativo #98c74c** como interacción (hover de
+  dropdowns, foco, botón Filtrar y el **selector segmentado OT
+  Ajustado/Ácido** `DC-segmentoOT`, que sustituyó al IG-toggleGrupo).
+  Segunda fila **`DC-filtrosChips`**: filtros ACTIVOS como chips
+  «Categoría: valor» (Año/Mes/Día/Cliente interno/Cliente final por
+  destinatario/Servicio por tipo/**Estado** — uno por segmento de la leyenda
+  seleccionado, removible individualmente—/Búsqueda), removibles UNO A UNO
+  (`quitarAnioMiga`/`quitarMesMiga`/`quitarDiaMiga`/`quitarDestValor`/
+  `quitarTipoServValor`/`limpiarTraza`) + **«Limpiar filtros»** discreto
+  (`limpiarFiltros` = vuelve a los **filtros DEFAULT de carga de la página**:
+  año actual, sin mes y «CARGA» en el portal externo de Kabi — NO al
+  histórico vacío). Sin chips si todo está en «Todos».
+  La **miga quedó SOLO navegación** (ruta de período, texto plano gris,
+  sin chips ni emojis — diferenciada de los filtros). Estado de carga:
+  botón «Actualizando…» + barra fina verde animada al pie de la sección
+  sticky (`DC-actualizando`). Móvil: panel plegable en grid + chips que
+  envuelven y «Limpiar filtros» a fila propia.
 - **Breadcrumb de período (2026-10-30, rediseño UX)**: reemplazó a las migas-chip de
   año/mes/día. Ruta `Histórico › 2026 › Septiembre › 25 de septiembre` bajo la barra
   de filtros (`DC-breadcrumb`, SIEMPRE visible): los niveles anteriores son clicables
   para volver (`irAHistorico`/`irAlAnio`/`irAlMes` aplican el filtro de inmediato,
   sincronizan dropdowns y ajustan la vista OT: subir a año → Mensual, volver de día a
   mes → Diario); el último nivel es la ubicación actual (negrita, `aria-current`).
-  Multi-selección se etiqueta «3 años»/«3 meses». Los filtros NO-período (👥 cliente,
-  🔎 trazabilidad) van tras un divisor como chips removibles (`DC-miga`). Salir del
-  zoom de día = clic en el nivel del mes.
+  Multi-selección se etiqueta «3 años»/«3 meses». Salir del
+  zoom de día = clic en el nivel del mes. **(2026-12-18) Los chips
+  removibles de filtros MUDARON a la fila `DC-filtrosChips` del panel** (la
+  miga quedó solo navegación, ver arriba): cada año/mes aplicado, el día del
+  zoom, los filtros NO-período y los Estados — quitar uno preserva TODOS los
+  demás y re-consulta al instante (nunca reinicia la consulta). Quitar el mes
+  del día en zoom también baja el zoom (el día pertenece a ese mes).
 - **Filtros (2026-10-30, noche)**: el de sub-grupo se llama **«Cliente
   interno»** y se agregó **«Cliente final»** = destinatario del TMS:
   autocomplete (`GET /{id}/destinatarios?q=`) que lista opciones **desde la
@@ -759,7 +964,11 @@ hueco con el siguiente mes) y la celda de año agrupa a sus meses. Detalles de i
 > carga quedaba ignorada para siempre (caso «Â CIENAGA»). ⚠️ Copia local
 > modificada en `AGENTE IA/Bot 001/`; **PENDIENTE push al repo `agentes`**. Cron:
 > diario 3AM (cambiar en el workflow si se quiere cada hora). Mientras el backfill
-> no corra, el lookup de días del OT degrada (ver §3).
+> no corra, el lookup de días del OT degrada (ver §3). **(2026-12-18)
+> `hora_llegada`** (cabecera « Hora  Llegada », TEXT) también entró a COLUMNAS +
+> CAMPOS_ACTUALIZAR + ALTER idempotente — la necesita el OT para juzgar la
+> **franja horaria** de las citas (histórico queda NULL → comparación solo por
+> fecha). ⚠️ La columna debe existir en PG ANTES del deploy del backend.
 
 **Skeletons de carga (2026-08-21):** `SkeletonGrafico` (componente en DashboardCliente)
 — cards con título/subtítulo shimmer + barras de ejemplo con alturas variadas (380px
@@ -818,8 +1027,10 @@ valide la asignación. Quedan «🎯 On Time por período» + «🚚 Informe de 
   del DashboardCliente (ve el aviso «posible carro sin planillar»).
 - **Guías en curso en la pestaña Operación (2026-11-10; rework con cards lazy por la
   tarde)**: las 3 cards de atención + **3 cards CLICABLES** — 🔴 Pendientes vencidas /
-  🕒 Pendientes en curso / ⚪ No aplica — cuyos CONTADORES salen gratis del resumen de
-  `/guias` (No aplica = `ot_no_evaluables` − pendientes − vencidas). **Carga perezosa**:
+  🕒 Pendientes en curso / **↩ Devoluciones totales** (2026-12-18: reemplazó la card
+  «⚪ No aplica», quitada a pedido del área; contador `ot_devolucion_total` del resumen,
+  tabla/Excel desde la sección `devoluciones` NUEVA de `/pendientes`, la más reciente
+  primero) — cuyos CONTADORES salen gratis del resumen de `/guias`. **Carga perezosa**:
   el clic en una card abre SU tabla (una a la vez; ✕ o re-clic cierra) y SOLO entonces
   se consulta `/pendientes` — nada de tablas con la carga de la página; con la tabla
   abierta, un cambio de filtros re-consulta (firma de filtros vs la de los datos
@@ -874,7 +1085,11 @@ valide la asignación. Quedan «🎯 On Time por período» + «🚚 Informe de 
   como `destinatarios_atendidos`/`ciudades_atendidas` = distintos sobre las guías
   ENTREGADAS — NO sirve `len(ot_por_*)`, esos grupos excluyen a los sin evaluables) —
   y **🧭 Trazabilidad** (2026-10-31: la consulta de guía nació como «Operación» y se
-  movió aquí), con la **consulta de guía en Siscore**: input + botón → `GET
+  movió aquí; **2026-12-18: renombrada «🧭 Consulta tu guía»** — solo la etiqueta,
+  el slug URL/telemetría sigue siendo `trazabilidad` y `UsoPortalKP` muestra la
+  etiqueta nueva; orden Gerenciales → **Consulta tu guía** → Operación (esta
+  última al final, a pedido del área)), con la
+  **consulta de guía en Siscore**: input + botón → `GET
   /indicadores-cliente/{id}/consulta-guia?guia=` que llama al MISMO SOAP del bot de
   WhatsApp (`Funciones.siscore_ws_tracking.consultar_guia_ws`, token
   `SISCORE_SOAP_TOKEN`, proxy Vulcano) y devuelve el payload crudo; el frontend lo
@@ -967,7 +1182,20 @@ valide la asignación. Quedan «🎯 On Time por período» + «🚚 Informe de 
   destinatario»** — top 12 **por volumen** evaluado (ordenar solo por % llenaba
   el top de destinos de 1-2 guías al 100%), **ordenadas del MÁS cumplido al
   menos**, % como longitud y etiqueta, color por umbral, tooltip con
-  cumplieron/justificadas/no cumplieron. **Doble render** (2026-10-30 v3):
+  cumplieron/justificadas/no cumplieron. **(2026-12-18) Modal «entregas del
+  destinatario»**: clic en una barra de «OT por destinatario» (escritorio,
+  cursor pointer; en móvil, botón «📋 Ver entregas» en el detalle expandido
+  de la fila) abre DIRECTO la **TABLA de entregas** del destinatario (pedido
+  del área — sin paso intermedio; columnas del detalle del día, guía clicable
+  a Trazabilidad). El desglose **«Por cliente»** queda como vista opcional
+  (segmento `Entregas | Por cliente` en el header): barras por CLIENTE TMS
+  (`etiquetaClienteTMS`) cuyo clic pasa a la tabla filtrada por ese cliente
+  («← Todos» regresa). Base: fetch `/guias/filas` limite=30000 CON LOS
+  FILTROS VIGENTES (incluido el día del zoom), cache por firma
+  `firmaFiltrosGuias()|diaOT`, agregación client-side con `segmentoDeFila`
+  (mismo criterio del % OT); botón **Excel** por vista (`filaOTExcel` de las
+  entregas visibles o resumen por cliente). Escape/filtros cambiantes lo
+  cierran. **Doble render** (2026-10-30 v3):
   escritorio = recharts horizontal; **móvil (≤768px) = lista táctil propia**
   (`useEsMovil` por matchMedia): nombre a la izq. con ellipsis + % a la der.
   (1 decimal, coma) + **barra a ANCHO COMPLETO** sobre pista 0-100 (misma

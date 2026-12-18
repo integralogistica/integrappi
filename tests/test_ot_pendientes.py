@@ -132,8 +132,9 @@ class CalcularOTPendientesTests(unittest.TestCase):
     def test_devolucion_total_auto_cumple_como_novedad(self):
         """(2026-11-11, caso 801216689) La novedad del informe TMS dice
         'DEVOLUCION TOTAL' (la carga volvió completa al remitente) y la guía
-        queda sin entrega: NO va a Pendientes vencidas — auto-cumple como
-        «Con novedad», igual que la anulada."""
+        queda sin entrega: NO va a Pendientes vencidas — auto-cumple.
+        (2026-12-18) Ahora con ESTADO PROPIO «Devolución total» (antes iba
+        dentro de «Con novedad»), mismo tratamiento en el %."""
         fila = self._calcular(_fila_ot(
             estado="CON NOVEDAD", novedad_tms="DEVOLUCION TOTAL",
             fecha_emision="2026-06-17", fecha_entrega=None,
@@ -143,10 +144,11 @@ class CalcularOTPendientesTests(unittest.TestCase):
         self.assertEqual(fila["ot"], 1)
         self.assertFalse(fila["ot_pendiente"])  # antes: vencida
         bucket = indicadores_cliente._serie_ot([fila], 7)[0]
-        self.assertEqual(bucket["conNovedad"], 1)
+        self.assertEqual(bucket["devolucionTotal"], 1)  # estado propio
+        self.assertEqual(bucket["conNovedad"], 0)
         self.assertEqual(bucket["pendientes"], 0)
         self.assertEqual(bucket["pendientesVencidas"], 0)
-        self.assertEqual(bucket["evaluables"], 1)
+        self.assertEqual(bucket["evaluables"], 1)  # sigue cumpliendo en el %
 
     def test_devolucion_total_variante_larga_tambien_cumple(self):
         """La subcadena cubre variantes reales del TMS tipo 'SE HACE LA
@@ -254,6 +256,228 @@ class CalcularOTPendientesTests(unittest.TestCase):
         self.assertFalse(fila["ot_pendiente"])
 
 
+class FranjaCitaOTTests(unittest.TestCase):
+    """(2026-12-18) OT por FRANJA HORARIA de la cita manual de /CitasEntrega:
+    cuando la guía trae `hora_llegada` (columna « Hora  Llegada » del Bot 001)
+    y se entregó el MISMO día de la cita, el veredicto se afina contra el fin
+    de la franja (con gabela de 3h si inicio == fin). Fuera de la franja →
+    nuevo segmento «No cumplieron cita» (incumplimiento evaluable)."""
+
+    def _calcular(self, fila: dict, manuales: dict | None = None) -> dict:
+        with patch.object(indicadores_cliente, "_mapa_citas_agendadas", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_citas_entrega", lambda: manuales or {}), \
+             patch.object(indicadores_cliente, "_mapa_novedades_siscore", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_guias_anuladas", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_tiempos_carga",
+                          lambda: {"par": {}, "mun": {"BOGOTA DC": 1}}), \
+             patch.object(indicadores_cliente, "_mapa_tiempos_st", lambda: {"par": {}, "mun": {}}), \
+             patch.object(indicadores_cliente, "_ciudad_y_dpto",
+                          lambda f, usar_origen: ("BOGOTA DC", "CUNDINAMARCA")):
+            indicadores_cliente._calcular_ot_filas([fila])
+        return fila
+
+    @staticmethod
+    def _cita(fecha: str, hi: str = "08:00", hf: str = "12:00") -> dict:
+        return {"999123": {"fecha": fecha, "hora_inicio": hi, "hora_fin": hf}}
+
+    def test_entrega_dentro_de_la_franja_cumple(self):
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="10:30"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)
+        self.assertFalse(fila["no_cumplio_cita"])
+        self.assertEqual(fila["origen_promesa"], "CITA")
+        self.assertEqual(fila["fecha_promesa"], "2026-11-10")  # ES la cita
+
+    def test_entrega_tras_el_cierre_CUMPLE_por_dia_con_marca_informativa(self):
+        """(2026-12-18, regla FINAL del área) El OT ajustado mide POR DÍA: la
+        entrega del MISMO día de la cita CUMPLE aunque llegue después del
+        cierre de la franja — la marca `no_cumplio_cita` queda informativa
+        (chips/columnas/Excel) y NO baja el % ni crea segmento."""
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="13:00"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)  # cumple POR DÍA
+        self.assertTrue(fila["no_cumplio_cita"])  # marca informativa
+        self.assertEqual(fila["franja_cita"], "08:00–12:00")
+        bucket = indicadores_cliente._serie_ot([fila], 7)[0]
+        self.assertEqual(bucket["cumplieron"], 1)
+        self.assertEqual(bucket["noCumplieronCita"], 0)  # el ajustado NO lo lleva
+        self.assertEqual(bucket["evaluables"], 1)
+        # …pero en el ÁCIDO la franja incumplida SÍ es segmento evaluable.
+        bucket_acido = indicadores_cliente._serie_ot([fila], 7, acido=True)[0]
+        self.assertEqual(bucket_acido["noCumplieronCita"], 1)
+        self.assertEqual(bucket_acido["cumplieron"], 0)
+        self.assertEqual(bucket_acido["evaluables"], 1)
+
+    def test_entrega_antes_del_inicio_de_la_franja_cumple(self):
+        """Regla del área: si fue ANTES, sí cumple (llegó temprano)."""
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="06:30"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)
+        self.assertFalse(fila["no_cumplio_cita"])
+
+    def test_gabela_tres_horas_cuando_inicio_igual_fin(self):
+        """Franja 07:00 a 07:00 (sin sentido operativo) → efectiva 07:00 a
+        10:00 (gabela): entrega 09:30 ni siquiera se marca; 10:30 CUMPLE por
+        día pero lleva la marca informativa. La franja viaja en la fila YA con
+        la gabela aplicada."""
+        fila_ok = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="09:30"),
+            manuales=self._cita("2026-11-10", "07:00", "07:00"),
+        )
+        self.assertEqual(fila_ok["ot"], 1)
+        self.assertFalse(fila_ok["no_cumplio_cita"])  # dentro de la efectiva
+        self.assertEqual(fila_ok["franja_cita"], "07:00–10:00")
+        fila_tarde = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="10:30"),
+            manuales=self._cita("2026-11-10", "07:00", "07:00"),
+        )
+        self.assertEqual(fila_tarde["ot"], 1)  # regla final: por día
+        self.assertTrue(fila_tarde["no_cumplio_cita"])  # informativo
+        self.assertEqual(fila_tarde["franja_cita"], "07:00–10:00")
+
+    def test_sin_hora_llegada_compara_solo_la_fecha(self):
+        """Histórico previo al Bot 001 (sin hora_llegada): mismo día de cita →
+        cumple, como siempre. Regresión del arranque de la columna."""
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)
+        self.assertFalse(fila["no_cumplio_cita"])
+
+    def test_hora_llegada_basura_compara_solo_la_fecha(self):
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="BOGOTA"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)
+        self.assertFalse(fila["no_cumplio_cita"])
+
+    def test_entrega_dia_siguiente_es_no_cumplieron_clasico(self):
+        """El día posterior a la cita es «No cumplieron» normal (por día)."""
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-11", hora_llegada="09:00"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 0)
+        self.assertFalse(fila["no_cumplio_cita"])
+        bucket = indicadores_cliente._serie_ot([fila], 7)[0]
+        self.assertEqual(bucket["noCumplieron"], 1)
+
+    def test_entrega_antes_del_dia_de_la_cita_cumple(self):
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-08", hora_llegada="18:00"),
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)
+        self.assertFalse(fila["no_cumplio_cita"])
+
+    def test_cita_agendada_sin_franja_no_se_afina_por_hora(self):
+        """La franja SOLO participa en las citas MANUALES de /CitasEntrega
+        (citas_agendadas no tiene franja) — aunque haya hora_llegada."""
+        with patch.object(indicadores_cliente, "_mapa_citas_agendadas",
+                          lambda: {"999123": "2026-11-10"}):
+            fila = _fila_ot(fecha_entrega="2026-11-10", hora_llegada="23:00")
+            indicadores_cliente._calcular_ot_filas([fila])
+        self.assertEqual(fila["ot"], 1)  # mismo día → cumple (fecha plana)
+        self.assertFalse(fila["no_cumplio_cita"])
+
+    def test_serie_evaluables_sin_franja(self):
+        """(regla final) La franja NO participa en la serie: la fuera de
+        franja con ot=1 (cumple por día) va a Cumplieron."""
+        filas = [
+            {"fecha_emision": "2026-11-03", "ot": 1},
+            {"fecha_emision": "2026-11-04", "ot": 0},
+            {"fecha_emision": "2026-11-05", "ot": 1, "no_cumplio_cita": True},
+        ]
+        bucket = indicadores_cliente._serie_ot(filas, 7)[0]
+        self.assertEqual(bucket["cumplieron"], 2)
+        self.assertEqual(bucket["noCumplieron"], 1)
+        self.assertEqual(bucket["noCumplieronCita"], 0)  # ajustado sin franja
+        self.assertEqual(bucket["evaluables"], 3)
+
+    def test_ot_por_campo_sin_franja_en_ajustado_con_franja_en_acido(self):
+        filas = [
+            {"ciudad_destino": "BOGOTA DC", "ot": 1},
+            {"ciudad_destino": "BOGOTA DC", "ot": 1, "no_cumplio_cita": True},
+            {"ciudad_destino": "BOGOTA DC", "ot": 0},
+        ]
+        grupos = indicadores_cliente._ot_por_campo(filas, "ciudad_destino")
+        self.assertEqual(grupos[0]["cumplieron"], 2)  # la fuera de franja cumple
+        self.assertEqual(grupos[0]["no_cumplieron"], 1)
+        self.assertEqual(grupos[0]["no_cumplieron_cita"], 0)
+        # ácido: la fuera de franja es incumplimiento propio
+        grupos_acidos = indicadores_cliente._ot_por_campo(filas, "ciudad_destino", acido=True)
+        self.assertEqual(grupos_acidos[0]["no_cumplieron_cita"], 1)
+
+    def test_ot_acido_juzga_contra_tarifa_ignorando_la_cita(self):
+        """(2026-12-18) OT ÁCIDO: la cita de entrega NO participa — se juzga
+        contra la promesa de TARIFA. Guía con cita del 10/11 (cumple AJUSTADO)
+        pero tarifa ~02/11 y entrega 10/11 → ácido ot=0."""
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-10"),  # emitida 01/11, Bogotá=1 hábil → tarifa 02/11
+            manuales=self._cita("2026-11-10"),
+        )
+        self.assertEqual(fila["ot"], 1)  # ajustado: la cita manda
+        self.assertEqual(fila["origen_promesa"], "CITA")
+        self.assertEqual(fila["ot_acido"], 0)  # ácido: entrega > tarifa
+        self.assertEqual(fila["fecha_promesa_tarifa"], "2026-11-03")  # 01-nov es domingo → 1 hábil = 03
+        serie_acida = indicadores_cliente._serie_ot([fila], 7, acido=True)[0]
+        self.assertEqual(serie_acida["noCumplieron"], 1)
+        self.assertEqual(serie_acida["cumplieron"], 0)
+        # la serie oficial no cambia
+        serie_oficial = indicadores_cliente._serie_ot([fila], 7)[0]
+        self.assertEqual(serie_oficial["cumplieron"], 1)
+
+    def test_ot_acido_fuera_de_franja_puede_cumplir_por_tarifa(self):
+        """(regla final) Fuera de franja: el ajustado CUMPLE por día (con
+        marca informativa) y el ácido se juzga por tarifa (aquí mismo día de
+        la tarifa → también cumple)."""
+        fila = self._calcular(
+            _fila_ot(fecha_entrega="2026-11-02", hora_llegada="18:00"),
+            manuales=self._cita("2026-11-02"),
+        )
+        # ajustado: misma fecha de cita → cumple POR DÍA, marca informativa
+        self.assertEqual(fila["ot"], 1)
+        self.assertTrue(fila["no_cumplio_cita"])
+        # ácido: tarifa 02/11, entregada 02/11 → cumple
+        self.assertEqual(fila["ot_acido"], 1)
+
+
+class FranjaHelpersTests(unittest.TestCase):
+    """_minutos_hora / _franja_efectiva — parseo defensivo y gabela."""
+
+    def test_minutos_hora(self):
+        ic = indicadores_cliente
+        self.assertEqual(ic._minutos_hora("07:30"), 450)
+        self.assertEqual(ic._minutos_hora("7:30:00"), 450)
+        self.assertEqual(ic._minutos_hora("23:59"), 1439)
+        self.assertIsNone(ic._minutos_hora("25:00"))
+        self.assertIsNone(ic._minutos_hora("07:70"))
+        self.assertIsNone(ic._minutos_hora("BOGOTA"))
+        self.assertIsNone(ic._minutos_hora(None))
+        self.assertIsNone(ic._minutos_hora(""))
+
+    def test_franja_efectiva(self):
+        ic = indicadores_cliente
+        self.assertEqual(ic._franja_efectiva("08:00", "12:00"), 720)
+        # gabela: inicio == fin → +3h
+        self.assertEqual(ic._franja_efectiva("07:00", "07:00"), 600)
+        # invertida también recibe la gabela (fin <= inicio)
+        self.assertEqual(ic._franja_efectiva("12:00", "08:00"), 900)
+        # tope 23:59 para franjas nocturnas
+        self.assertEqual(ic._franja_efectiva("22:00", "22:00"), 1439)
+        # franja no evaluable
+        self.assertIsNone(ic._franja_efectiva("xx", "12:00"))
+        self.assertIsNone(ic._franja_efectiva(None, None))
+
+
 class CiudadYDptoTests(unittest.TestCase):
     """(2026-11-11, fix 801226889) _ciudad_y_dpto: ciudad_destino viene
     SIEMPRE 'CIUDAD - DEPARTAMENTO' — el split debe hacerse aunque el dpto ya
@@ -321,6 +545,46 @@ class SerieOTPendientesTests(unittest.TestCase):
         )[0]
         self.assertEqual(bucket["cumplieron"], 1)
         self.assertEqual(bucket["pendientes"], 0)
+
+    def test_ot_acido_sin_promesa_de_tarifa_es_no_aplica(self):
+        """Guía con cita cuyo destino NO está en la tabla: el ajustado cumple
+        por la cita; el ácido, sin tarifa, cae a No aplica."""
+        with patch.object(indicadores_cliente, "_mapa_citas_agendadas", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_citas_entrega",
+                          lambda: {"999123": {"fecha": "2026-11-10", "hora_inicio": "08:00", "hora_fin": "12:00"}}), \
+             patch.object(indicadores_cliente, "_mapa_novedades_siscore", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_guias_anuladas", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_tiempos_carga", lambda: {"par": {}, "mun": {}}), \
+             patch.object(indicadores_cliente, "_mapa_tiempos_st", lambda: {"par": {}, "mun": {}}), \
+             patch.object(indicadores_cliente, "_ciudad_y_dpto",
+                          lambda f, usar_origen: ("SITIO QUE NO ESTA EN LA TABLA", "CUNDINAMARCA")):
+            fila = _fila_ot(fecha_emision="2026-11-05", fecha_entrega="2026-11-10")
+            indicadores_cliente._calcular_ot_filas([fila])
+        self.assertEqual(fila["ot"], 1)  # ajustado por cita
+        self.assertIsNone(fila["ot_acido"])  # sin tarifa → No aplica
+        serie_acida = indicadores_cliente._serie_ot([fila], 7, acido=True)[0]
+        self.assertEqual(serie_acida["noAplica"], 1)
+
+    def test_serie_por_fecha_de_promesa(self):
+        """(2026-12-18) Serie gemela con campo='fecha_promesa': cada guía se
+        bucketea por la fecha contra la que SE JUZGÓ; las sin promesa no
+        aparecen (no tienen fecha que bucketear)."""
+        filas = [
+            {"fecha_emision": "2026-10-28", "fecha_promesa": "2026-11-02", "ot": 1},
+            {"fecha_emision": "2026-10-30", "fecha_promesa": "2026-11-02", "ot": 0},
+            # sin promesa evaluable (No aplica): solo existe en la serie por despacho
+            {"fecha_emision": "2026-11-01", "fecha_promesa": None, "ot": None},
+        ]
+        por_promesa = indicadores_cliente._serie_ot(filas, 7, campo="fecha_promesa")
+        self.assertEqual(len(por_promesa), 1)
+        self.assertEqual(por_promesa[0]["periodo"], "2026-11")
+        self.assertEqual(por_promesa[0]["cumplieron"], 1)
+        self.assertEqual(por_promesa[0]["noCumplieron"], 1)
+        self.assertEqual(por_promesa[0]["total"], 2)  # la sin promesa NO está
+        # la serie por despacho (default) sigue igual que siempre: 2 buckets
+        # (oct con las 2 primeras, nov con la sin promesa)
+        por_despacho = indicadores_cliente._serie_ot(filas, 7)
+        self.assertEqual(sum(b["total"] for b in por_despacho), 3)
 
 
 class FilaPendienteHelperTests(unittest.TestCase):

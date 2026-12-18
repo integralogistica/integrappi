@@ -369,6 +369,39 @@ def _fecha_servible(texto: Optional[str]) -> Optional[date]:
         return None
 
 
+# (2026-12-18) OT por franja horaria de la cita — hora de llegada del Bot 001.
+_PATRON_HORA = re.compile(r"^(\d{1,2}):(\d{2})(?::\d{2})?$")
+
+
+def _minutos_hora(texto: Optional[str]) -> Optional[int]:
+    """'07:30' / '7:30:00' → minutos desde 00:00. None ante basura del TMS."""
+    if not texto:
+        return None
+    m = _PATRON_HORA.fullmatch(str(texto).strip())
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if h > 23 or mi > 59:
+        return None
+    return h * 60 + mi
+
+
+def _franja_efectiva(hora_inicio: Optional[str], hora_fin: Optional[str]) -> Optional[int]:
+    """Fin efectivo de la franja de una cita manual, en minutos desde 00:00.
+
+    Gabela (regla del área, 2026-12-18): una franja con inicio == fin
+    (p. ej. 07:00 a 07:00) no tiene sentido operativo — se deja 3 horas de
+    gabela (07:00 a 10:00). Tope 23:59 para franjas nocturnas. None si la
+    franja no es evaluable (horas basura o ausentes)."""
+    ini = _minutos_hora(hora_inicio)
+    fin = _minutos_hora(hora_fin)
+    if ini is None or fin is None:
+        return None
+    if fin <= ini:
+        fin = min(ini + 3 * 60, 23 * 60 + 59)
+    return fin
+
+
 def _pascua(anio: int) -> date:
     """Domingo de Pascua (algoritmo de Butcher/Meeus) — base de los festivos."""
     a, b, c = anio % 19, anio // 100, anio % 100
@@ -508,14 +541,22 @@ def _mapa_citas_agendadas() -> dict:
 
 
 def _mapa_citas_entrega() -> dict:
-    """{guia: fecha ISO} de las citas de entrega registradas a MANO en
-    /CitasEntrega (`citas_entrega`: fecha + franja horaria del cliente) —
-    GANA sobre citas_agendadas (fórmula BN) cuando existe; borrada la manual,
-    el OT vuelve a citas_agendadas. La franja horaria NO participa: el OT
-    compara dates. El router citas_entrega.py invalida esta entrada de cache
-    en cada escritura (ver _limpiar_caches_ot ahí)."""
+    """{guia: {"fecha": ISO, "hora_inicio": 'HH:MM', "hora_fin": 'HH:MM'}} de las
+    citas de entrega registradas a MANO en /CitasEntrega (`citas_entrega`: fecha
+    + franja horaria del cliente) — GANA sobre citas_agendadas (fórmula BN)
+    cuando existe; borrada la manual, el OT vuelve a citas_agendadas.
+    (2026-12-18) La franja horaria SÍ participa: cuando la guía trae
+    `hora_llegada` (columna nueva del Bot 001) y se entregó el MISMO día de la
+    cita, el OT juzga contra el fin de la franja (ver _franja_efectiva). El
+    router citas_entrega.py invalida esta entrada de cache en cada escritura
+    (ver _limpiar_caches_ot ahí)."""
     return _cache_tabla("citas_entrega", bd_cliente["integra"]["citas_entrega"], lambda c: {
-        d["guia"]: d["fecha"] for d in c.find({}, {"_id": 0, "guia": 1, "fecha": 1})
+        d["guia"]: {
+            "fecha": d.get("fecha"),
+            "hora_inicio": d.get("hora_inicio"),
+            "hora_fin": d.get("hora_fin"),
+        }
+        for d in c.find({}, {"_id": 0, "guia": 1, "fecha": 1, "hora_inicio": 1, "hora_fin": 1})
     })
 
 
@@ -799,7 +840,10 @@ def _calcular_ot_filas(filas: list) -> None:
         #     citas_kabi: traen valores distintos (re-agendadas) que hacen
         #     divergir el veredicto del Excel real. Guías nuevas sin entrada
         #     → sin cita → se compara la PROMESA. ──
-        cita_manual = _fecha_servible(citas_man.get(guia))
+        # (2026-12-18) El mapa manual ahora trae el doc {fecha, hora_inicio,
+        # hora_fin} — la franja participa en el veredicto de abajo.
+        cita_man_doc = citas_man.get(guia) or {}
+        cita_manual = _fecha_servible(cita_man_doc.get("fecha"))
         cita = cita_manual or _fecha_servible(citas_act.get(guia))
 
         # ── 8. CUMPLIMIENTO OT (fórmula BK): referencia = entrega. (2026-11-10)
@@ -813,7 +857,12 @@ def _calcular_ot_filas(filas: list) -> None:
         entrega = _fecha_servible(f.get("fecha_entrega"))
         referencia = entrega or hoy
         f_cumple_nov = False
+        f_no_cumplio_cita = False
         f_ot = None
+        # (2026-12-18) Snapshot de la promesa de TARIFA ANTES de que la rama de
+        # la cita la sobreescriba (f_promesa = cita): la usa el veredicto ÁCIDO
+        # de abajo y viaja en la fila como `fecha_promesa_tarifa`.
+        promesa_tarifa = f_promesa
         # (2026-11-10) ANULADA: el servicio se canceló — no es un
         # incumplimiento del transporte. Auto-cumple como «Con novedad»
         # (segmento morado: cuenta como cumplida en el % OT) y NO es
@@ -868,6 +917,17 @@ def _calcular_ot_filas(filas: list) -> None:
             # export (entrega − cita) con el veredicto. La promesa de tarifa
             # queda accesible por dias_promesa (los días del destino).
             f_promesa = cita
+            # (2026-12-18, regla FINAL del área) El OT AJUSTADO mide POR DÍA:
+            # la entrega del MISMO día de la cuenta CUMPLE, sin importar la
+            # franja. La franja horaria queda SOLO INFORMATIVA: si la guía
+            # trae `hora_llegada` y llegó después del cierre (con gabela de
+            # 3h si inicio == fin), se marca `no_cumplio_cita` para el chip
+            # ⏰/columnas/Excel — pero NO cambia el veredicto ni el % OT.
+            fin_franja = _franja_efectiva(cita_man_doc.get("hora_inicio"), cita_man_doc.get("hora_fin"))
+            min_llegada = _minutos_hora(f.get("hora_llegada"))
+            if (cita_manual and fin_franja is not None and min_llegada is not None
+                    and entrega == cita and min_llegada > fin_franja):
+                f_no_cumplio_cita = True  # informativo: ot sigue siendo 1
         elif f_promesa is None:
             f_ot = None  # NO APLICA
         else:
@@ -885,6 +945,33 @@ def _calcular_ot_filas(filas: list) -> None:
             f["ot_pendiente"] = False
             f["ot_pendiente_vencida"] = False
 
+        # ── (2026-12-18) OT ÁCIDO — como se calculaba ANTES del ajuste de la
+        #     cita de entrega (2026-11-09+): TODO se juzga contra la PROMESA DE
+        #     TARIFA (emisión/fecha_carga + días del destino), ignorando la
+        #     cita manual/agendada y la franja. Las novedades siguen
+        #     auto-cumpliendo y las en curso siguen siendo pendientes (vencidas
+        #     contra la promesa de tarifa). Alimenta el toggle «OT ajustado /
+        #     OT ácido» del gráfico On Time vs meta — NO cambia el veredicto
+        #     oficial (`ot`), viaja aparte en la fila. ──
+        f_ot_acido = None
+        if anulada or devolucion_total:
+            f_ot_acido = 1
+        elif (rehusado or reprogramado) and entrega is not None:
+            f_ot_acido = 1  # cerró con entrega: cumple con novedad
+        elif novedad_txt == "CITA RECHAZADA POR TIEMPOS DE TRANSITO":
+            f_ot_acido = (1 if promesa_tarifa >= referencia else 0) if promesa_tarifa else None
+        elif novedad_txt:
+            f_ot_acido = 1  # novedades: mismo auto-cumple de siempre
+        elif entrega is None:
+            f_ot_acido = None  # pendiente (la vencida ácida se marca abajo)
+        else:
+            f_ot_acido = (1 if promesa_tarifa >= entrega else 0) if promesa_tarifa else None
+        f["ot_acido"] = f_ot_acido
+        f["ot_acido_vencida"] = bool(
+            f.get("ot_pendiente") and promesa_tarifa and promesa_tarifa < hoy
+        )
+        f["fecha_promesa_tarifa"] = promesa_tarifa.isoformat() if promesa_tarifa else None
+
         f["tipo_servicio"] = tipo
         f["tipo_st"] = tipo_st
         f["ruta"] = ruta
@@ -896,6 +983,15 @@ def _calcular_ot_filas(filas: list) -> None:
         # con la que SE JUZGÓ la guía (manual o agendada), para trazabilidad.
         f["cita_entrega"] = cita_manual.isoformat() if cita_manual else None
         f["fecha_cita_usada"] = cita.isoformat() if cita else None
+        # (2026-12-18) Franja de la cita manual TAL COMO SE JUZGÓ (con la
+        # gabela ya aplicada si inicio == fin): para la columna «Franja cita»
+        # de las tablas de detalle — muestra el criterio real del veredicto.
+        f["franja_cita"] = None
+        if cita_manual:
+            fin_juzgado = _franja_efectiva(cita_man_doc.get("hora_inicio"), cita_man_doc.get("hora_fin"))
+            ini = _minutos_hora(cita_man_doc.get("hora_inicio"))
+            if fin_juzgado is not None and ini is not None:
+                f["franja_cita"] = f"{ini // 60:02d}:{ini % 60:02d}–{fin_juzgado // 60:02d}:{fin_juzgado % 60:02d}"
         f["dias_habiles"] = _dias_habiles_entre(inicial, entrega) if inicial and entrega else None
         f["cumple_novedad"] = f_cumple_nov
         f["ot"] = f_ot
@@ -904,9 +1000,14 @@ def _calcular_ot_filas(filas: list) -> None:
         f["anulada"] = bool(anulada)
         # (2026-11-11) Marca de devolución total (novedad del informe TMS).
         f["devolucion_total"] = bool(devolucion_total)
+        # (2026-12-18) Entregada el día de la cita PERO después del cierre de
+        # la franja horaria (requiere hora_llegada) — segmento «No cumplieron
+        # cita», mutuamente excluyente con «No cumplieron» (una guía con ot=0
+        # es exactamente una de las dos).
+        f["no_cumplio_cita"] = bool(f_no_cumplio_cita)
 
 
-def _ot_por_campo(filas: list, campo: str, top: int | None = None) -> list:
+def _ot_por_campo(filas: list, campo: str, top: int | None = None, acido: bool = False) -> list:
     """(2026-10-30) OT agregado por un campo de la fila (ciudad_destino,
     destinatario) para las barras horizontales del portal de clientes.
     (2026-10-31) Mismo criterio del % OT nuevo: «con novedad» (TMS o manual)
@@ -918,27 +1019,34 @@ def _ot_por_campo(filas: list, campo: str, top: int | None = None) -> list:
         clave = (f.get(campo) or "").strip() if isinstance(f.get(campo), str) else ""
         if not clave:
             continue
-        g = grupos.setdefault(clave, {"c": 0, "n": 0, "j": 0, "t": 0})
+        g = grupos.setdefault(clave, {"c": 0, "n": 0, "ncc": 0, "j": 0, "dt": 0, "t": 0})
         g["t"] += 1
-        if f.get("novedad") or f.get("cumple_novedad"):
+        clave_ot = "ot_acido" if acido else "ot"
+        if f.get("devolucion_total"):
+            g["dt"] += 1  # estado propio (cumple)
+        elif f.get("novedad") or f.get("cumple_novedad"):
             g["j"] += 1
-        elif f.get("ot") == 1:
+        elif acido and f.get("no_cumplio_cita"):
+            g["ncc"] += 1  # fuera de franja: incumplimiento SOLO en el ácido
+        elif f.get(clave_ot) == 1:
             g["c"] += 1
-        elif f.get("ot") == 0:
+        elif f.get(clave_ot) == 0:
             g["n"] += 1
     out = []
     for clave, g in grupos.items():
-        evaluables = g["c"] + g["n"] + g["j"]
+        evaluables = g["c"] + g["n"] + g["ncc"] + g["j"] + g["dt"]
         if evaluables <= 0:
             continue
         out.append({
             "clave": clave,
             "cumplieron": g["c"],
             "no_cumplieron": g["n"],
+            "no_cumplieron_cita": g["ncc"],
             "con_novedad": g["j"],
+            "devolucion_total": g["dt"],
             "evaluables": evaluables,
             "total": g["t"],
-            "pct": round((g["c"] + g["j"]) / evaluables * 100, 1),
+            "pct": round((g["c"] + g["j"] + g["dt"]) / evaluables * 100, 1),
         })
     out.sort(key=lambda x: (-x["pct"], -x["evaluables"], x["clave"]))
     return out[:top] if top else out
@@ -975,7 +1083,7 @@ def _adjuntar_novedades(filas: list) -> None:
             f["novedad"] = nov
 
 
-def _serie_ot(filas: list, largo: int) -> list:
+def _serie_ot(filas: list, largo: int, campo: str = "fecha_emision", acido: bool = False) -> list:
     """(2026-10-31) Buckets del gráfico por FECHA DE EMISIÓN con los
     segmentos de VEREDICTO del Excel real: Cumplieron / No cumplieron /
     Con novedad (auto-cumplen: novedad del TMS o justificada manual de
@@ -983,26 +1091,45 @@ def _serie_ot(filas: list, largo: int) -> list:
     segmentos de guías EN CURSO (sin fecha de entrega), ambos FUERA del %:
     Pendientes (aún dentro de la cita/promesa) y Pendientes vencidas (ya pasó
     su cita/promesa sin entrega). El % OT = (cumplieron + conNovedad) /
-    (cumplieron + noCumplieron + conNovedad)."""
+    (cumplieron + noCumplieron + conNovedad).
+    (2026-12-18) `campo='fecha_promesa'`: misma serie pero bucketeada por la
+    fecha CONTRA LA QUE SE JUZGÓ cada guía (cita o promesa) — las guías sin
+    promesa evaluable no tienen fecha y quedan fuera de esa serie.
+    (2026-12-18) `acido=True`: serie del OT ÁCIDO (como se calculaba antes
+    del ajuste de la cita): lee `ot_acido` y la vencida ácida; sin franja
+    (una guía fuera de franja puede cumplir por tarifa → «Cumplieron»)."""
     buckets: dict = {}
     for f in filas:
-        clave = (f.get("fecha_emision") or "")[:largo]
+        clave = (f.get(campo) or "")[:largo]
         if not clave:
             continue
         b = buckets.setdefault(clave, {
-            "cumplieron": 0, "noCumplieron": 0, "conNovedad": 0,
+            "cumplieron": 0, "noCumplieron": 0, "noCumplieronCita": 0, "conNovedad": 0,
+            "devolucionTotal": 0,
             "pendientes": 0, "pendientesVencidas": 0, "noAplica": 0,
         })
-        if f.get("novedad") or f.get("cumple_novedad"):
+        clave_ot = "ot_acido" if acido else "ot"
+        vencida = f.get("ot_acido_vencida") if acido else f.get("ot_pendiente_vencida")
+        # (2026-12-18) «Devolución total»: estado PROPIO (antes iba metida en
+        # «Con novedad») — sigue contando como cumplida en el % (mismo
+        # tratamiento de siempre, ahora visible por separado).
+        if f.get("devolucion_total"):
+            b["devolucionTotal"] += 1
+        elif f.get("novedad") or f.get("cumple_novedad"):
             b["conNovedad"] += 1
         elif f.get("ot_pendiente"):
-            if f.get("ot_pendiente_vencida"):
+            if vencida:
                 b["pendientesVencidas"] += 1
             else:
                 b["pendientes"] += 1
-        elif f.get("ot") == 1:
+        elif acido and f.get("no_cumplio_cita"):
+            # (2026-12-18) Solo en el ÁCIDO: la entrega del día de la cita
+            # tras el cierre de la franja es incumplimiento evaluable — el
+            # ajustado mide por día y esta clave le queda en 0.
+            b["noCumplieronCita"] += 1
+        elif f.get(clave_ot) == 1:
             b["cumplieron"] += 1
-        elif f.get("ot") == 0:
+        elif f.get(clave_ot) == 0:
             b["noCumplieron"] += 1
         else:
             b["noAplica"] += 1
@@ -1013,11 +1140,13 @@ def _serie_ot(filas: list, largo: int) -> list:
             "periodo": clave,
             "cumplieron": b["cumplieron"],
             "noCumplieron": b["noCumplieron"],
+            "noCumplieronCita": b["noCumplieronCita"],
             "conNovedad": b["conNovedad"],
+            "devolucionTotal": b["devolucionTotal"],
             "pendientes": b["pendientes"],
             "pendientesVencidas": b["pendientesVencidas"],
             "noAplica": b["noAplica"],
-            "evaluables": b["cumplieron"] + b["noCumplieron"] + b["conNovedad"],
+            "evaluables": b["cumplieron"] + b["noCumplieron"] + b["noCumplieronCita"] + b["conNovedad"] + b["devolucionTotal"],
             "total": sum(b.values()),
         })
     return out
@@ -1208,11 +1337,20 @@ def get_guias_cliente(
         # Pendientes vencidas y quedan FUERA del % (antes se juzgaban contra
         # HOY; las vencidas contaban como No cumplieron).
         con_novedad = sum(1 for f in minimas if f.get("novedad") or f.get("cumple_novedad"))
+        # (2026-12-18) «Devolución total» con estado propio: sale de
+        # con_novedad (donde iba metida) para no doble-contar; MISMO
+        # tratamiento en el % (sigue contando como cumplida).
+        devolucion_total_n = sum(1 for f in minimas if f.get("devolucion_total"))
+        con_novedad -= devolucion_total_n
         ot_cumplen = sum(1 for f in minimas if f.get("ot") == 1 and not (f.get("novedad") or f.get("cumple_novedad")))
         # Mismo criterio if/elif de _serie_ot: una guía con novedad va SOLO a
         # con_novedad — si no, entra también aquí y el denominador del
         # ot_pct del tacómetro se infla (97,0 vs 97,3 del gráfico vs meta).
         ot_no_cumplen = sum(1 for f in minimas if f.get("ot") == 0 and not (f.get("novedad") or f.get("cumple_novedad")))
+        # (2026-12-18, regla final) La franja NO afecta el veredicto: las
+        # entregadas fuera de franja el día de la cuenta CUMPLEN — la marca
+        # `no_cumplio_cita` queda informativa (chips/Excel).
+        ot_no_cumplen_cita = sum(1 for f in minimas if f.get("no_cumplio_cita") and not (f.get("novedad") or f.get("cumple_novedad")))
         ot_pendientes = sum(
             1 for f in minimas
             if f.get("ot_pendiente") and not f.get("ot_pendiente_vencida")
@@ -1223,8 +1361,26 @@ def get_guias_cliente(
             if f.get("ot_pendiente") and f.get("ot_pendiente_vencida")
             and not (f.get("novedad") or f.get("cumple_novedad"))
         )
-        ot_evaluables = ot_cumplen + ot_no_cumplen + con_novedad
+        ot_evaluables = ot_cumplen + ot_no_cumplen + con_novedad + devolucion_total_n
         ot_justificadas = con_novedad
+        # (2026-12-18) Resumen del OT ÁCIDO (medición estricta: tarifa + franja
+        # al detalle) para el tacómetro del toggle global: novedades
+        # auto-cumplen igual y la fuera de franja es incumplimiento evaluable.
+        ot_acido_cumplen = sum(
+            1 for f in minimas
+            if f.get("ot_acido") == 1 and not f.get("no_cumplio_cita")
+            and not (f.get("novedad") or f.get("cumple_novedad"))
+        )
+        ot_acido_no_cumplen = sum(
+            1 for f in minimas
+            if f.get("ot_acido") == 0 and not f.get("no_cumplio_cita")
+            and not (f.get("novedad") or f.get("cumple_novedad"))
+        )
+        ot_acido_no_cumplen_cita = sum(
+            1 for f in minimas
+            if f.get("no_cumplio_cita") and not (f.get("novedad") or f.get("cumple_novedad"))
+        )
+        ot_acido_evaluables = ot_acido_cumplen + ot_acido_no_cumplen + ot_acido_no_cumplen_cita + con_novedad + devolucion_total_n
         planillas = {f.get("planilla") for f in minimas if f.get("planilla")}
         # (2026-10-31) Cards de la pestaña Operación del portal: destinatarios
         # y ciudades ATENDIDOS = distintos sobre las guías ENTREGADAS (no sirve
@@ -1265,19 +1421,40 @@ def get_guias_cliente(
                 "por_estado": dict(sorted(por_estado.items(), key=lambda kv: -kv[1])),
                 "ot_cumplen": ot_cumplen,
                 "ot_no_cumplen": ot_no_cumplen,
+                "ot_no_cumplen_cita": ot_no_cumplen_cita,
                 "ot_justificadas": ot_justificadas,
                 "ot_con_novedad": con_novedad,
+                # (2026-12-18) Estado propio de devolución total (cumple).
+                "ot_devolucion_total": devolucion_total_n,
                 "ot_pendientes": ot_pendientes,
                 "ot_pendientes_vencidas": ot_pendientes_vencidas,
                 "ot_no_evaluables": len(minimas) - ot_evaluables,
                 "destinatarios_atendidos": len(dest_atendidos),
                 "ciudades_atendidas": len(ciudades_atendidas),
                 "ot_pct": round(
-                    (ot_cumplen + con_novedad) / ot_evaluables * 100, 1
+                    (ot_cumplen + con_novedad + devolucion_total_n) / ot_evaluables * 100, 1
                 ) if ot_evaluables else None,
+                # (2026-12-18) Gemelos ácidos — toggle global «OT ajustado/ácido».
+                "ot_acido_cumplen": ot_acido_cumplen,
+                "ot_acido_no_cumplen": ot_acido_no_cumplen,
+                "ot_acido_no_cumplen_cita": ot_acido_no_cumplen_cita,
+                "ot_acido_pct": round(
+                    (ot_acido_cumplen + con_novedad + devolucion_total_n) / ot_acido_evaluables * 100, 1
+                ) if ot_acido_evaluables else None,
             },
             "serie_mensual": _serie_ot(minimas, 7),
             "serie_diaria": _serie_ot(minimas, 10),
+            # (2026-12-18) Serie gemela por FECHA DE PROMESA (la fecha contra
+            # la que se juzgó cada guía: cita o promesa) para el segundo
+            # gráfico «On Time por período» del portal. Guías sin promesa
+            # evaluable no tienen fecha → no bucketean en esta serie.
+            "serie_mensual_promesa": _serie_ot(minimas, 7, campo="fecha_promesa"),
+            "serie_diaria_promesa": _serie_ot(minimas, 10, campo="fecha_promesa"),
+            # (2026-12-18) Serie del OT ÁCIDO (antes del ajuste de la cita):
+            # juzga TODO contra la promesa de tarifa. Toggle «OT ajustado /
+            # OT ácido» del gráfico On Time vs meta.
+            "serie_mensual_acida": _serie_ot(minimas, 7, acido=True),
+            "serie_diaria_acida": _serie_ot(minimas, 10, acido=True),
             # (2026-10-30) OT por ciudad destino / destinatario (portal de
             # clientes): barras horizontales del período filtrado.
             # (2026-11-05) Destinatarios con TOP 100: el año Kabi trae ~1.350
@@ -1285,6 +1462,9 @@ def get_guias_cliente(
             # unos decenas; ciudades van completas (pocas, ~15KB).
             "ot_por_ciudad": _ot_por_campo(minimas, "ciudad_destino"),
             "ot_por_destinatario": _ot_por_campo(minimas, "destinatario", top=100),
+            # (2026-12-18) Gemelos ácidos (toggle global «OT ajustado/ácido»).
+            "ot_por_ciudad_acida": _ot_por_campo(minimas, "ciudad_destino", acido=True),
+            "ot_por_destinatario_acida": _ot_por_campo(minimas, "destinatario", top=100, acido=True),
             "filas": pagina,
             "paginacion": {
                 "pagina": 1,
@@ -1399,9 +1579,15 @@ def get_pendientes_cliente(
             sel_tipos = set(tipo_servicio)
             minimas = [f for f in minimas if f.get("tipo_servicio") in sel_tipos]
         hoy = _hoy_colombia()
-        vencidas, en_curso, no_aplica = [], [], []
+        vencidas, en_curso, no_aplica, devoluciones = [], [], [], []
         for f in minimas:
-            if f.get("novedad") or f.get("cumple_novedad") or f.get("anulada") or f.get("devolucion_total"):
+            # (2026-12-18) «Devolución total» tiene sección propia en la
+            # pestaña Operación (card ↩) — la carga volvió completa al
+            # remitente; auto-cumple en el OT.
+            if f.get("devolucion_total"):
+                devoluciones.append(_fila_pendiente(f, hoy))
+                continue
+            if f.get("novedad") or f.get("cumple_novedad") or f.get("anulada"):
                 continue  # segmento «Con novedad» (auto-cumple)
             if f.get("ot_pendiente"):
                 fila = _fila_pendiente(f, hoy)
@@ -1412,16 +1598,18 @@ def get_pendientes_cliente(
                 # propia card/tabla bajo demanda.
                 no_aplica.append(_fila_pendiente(f, hoy))
         # Vencidas: la MÁS atrasada primero (sin días al final); en curso: la
-        # que vence primero arriba (sin límite evaluable al final); No aplica:
-        # la más reciente primero.
+        # que vence primero arriba (sin límite evaluable al final); No aplica
+        # y devoluciones: la más reciente primero.
         vencidas.sort(key=lambda r: -(r["dias_vs_limite"] if r["dias_vs_limite"] is not None else -10**6))
         en_curso.sort(key=lambda r: r["dias_vs_limite"] if r["dias_vs_limite"] is not None else 10**6)
         no_aplica.sort(key=lambda r: r["fecha_emision"] or "", reverse=True)
+        devoluciones.sort(key=lambda r: r["fecha_emision"] or "", reverse=True)
         payload = {
             "cliente": cliente["nombre"],
             "vencidas": vencidas,
             "pendientes": en_curso,
             "no_aplica": no_aplica,
+            "devoluciones": devoluciones,
             "generado": hoy.isoformat(),
         }
         _CACHE_PENDIENTES[clave] = (ahora, payload)

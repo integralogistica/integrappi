@@ -145,6 +145,10 @@ async def enriquecer_consulta_guia(
             "fecha_entrega": tms.get("fecha_entrega"),
             "fecha_cita": tms.get("fecha_cita"),
             "ciudad_destino": tms.get("ciudad_destino"),
+            # (2026-12-18) Hora de llegada (columna « Hora  Llegada » del Bot
+            # 001): con cita manual + franja decide el segmento «No cumplieron
+            # cita».
+            "hora_llegada": tms.get("hora_llegada"),
         }
         fila_ot["estado"], _ = ic._normalizar_estado(fila_ot["estado"])
         ic._calcular_ot_filas([fila_ot])
@@ -172,6 +176,16 @@ async def enriquecer_consulta_guia(
             "anulada": bool(fila_ot.get("anulada")),
             # DEVOLUCIÓN TOTAL (novedad del informe TMS): mismo trato.
             "devolucion_total": bool(fila_ot.get("devolucion_total")),
+            # (2026-12-18) Entregada el día de la cita pero DESPUÉS del cierre
+            # de la franja horaria (requiere hora_llegada) — chip propio.
+            "no_cumplio_cita": bool(fila_ot.get("no_cumplio_cita")),
+            "hora_llegada": fila_ot.get("hora_llegada"),
+            # (2026-12-18) OT ÁCIDO — medición estricta (promesa de TARIFA,
+            # sin cita): la Trazabilidad muestra los DOS veredictos.
+            "ot_acido": fila_ot.get("ot_acido"),
+            "ot_acido_vencida": bool(fila_ot.get("ot_acido_vencida")),
+            "fecha_promesa_tarifa": fila_ot.get("fecha_promesa_tarifa"),
+            "franja_cita": fila_ot.get("franja_cita"),
         }
 
     # Otras guías del mismo vehículo emitidas el mismo día (la remesa que

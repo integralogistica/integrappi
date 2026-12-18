@@ -230,7 +230,10 @@ _COLUMNAS_PAGINA = f"""
     -- la novedad JUSTIFICADA que adjunta _adjuntar_novedades en el router)
     NULLIF(TRIM(novedad), '') AS novedad_tms,
     fecha_emision, fecha_entrega, fecha_digitalizacion,
-    fecha_cita
+    fecha_cita,
+    -- (2026-12-18) Hora de llegada del vehículo: el OT la usa para juzgar la
+    -- franja horaria de las citas de /CitasEntrega (TEXT: puede traer basura).
+    NULLIF(TRIM(hora_llegada), '') AS hora_llegada
 """
 
 
@@ -267,7 +270,8 @@ def guias_minimas_cliente(nombres: list, anios: list, meses: list):
                NULLIF(TRIM(novedad), '') AS novedad_tms,
                planilla, estado, fecha_emision, fecha_entrega,
                ciudad_destino, NULLIF(TRIM(destinatario), '') AS destinatario,
-               fecha_cita
+               fecha_cita,
+               NULLIF(TRIM(hora_llegada), '') AS hora_llegada
         FROM informe_guias_tms
         WHERE {where}
         ORDER BY fecha_emision DESC, guia ASC;
@@ -300,7 +304,8 @@ def guia_tms_placa(guia: str):
                NULLIF(TRIM(departamento_origen), '') AS departamento_origen,
                NULLIF(TRIM(departamento_destino), '') AS departamento_destino,
                fecha_carga,
-               NULLIF(TRIM(novedad), '') AS novedad_tms
+               NULLIF(TRIM(novedad), '') AS novedad_tms,
+               NULLIF(TRIM(hora_llegada), '') AS hora_llegada
         FROM informe_guias_tms
         WHERE guia = %s
         LIMIT 1;
