@@ -1013,30 +1013,45 @@ def _ot_por_campo(filas: list, campo: str, top: int | None = None, acido: bool =
     (2026-10-31) Mismo criterio del % OT nuevo: «con novedad» (TMS o manual)
     cuentan como cumplidas (numerador y denominador). Devuelve TODOS los
     grupos con evaluables (sin tope — el usuario hace scroll), ordenados del
-    MÁS cumplido al menos (desempate por volumen)."""
+    MÁS cumplido al menos (desempate por volumen).
+    (2026-12-19) + conteos NO evaluables por grupo (`pendientes`/
+    `pendientes_vencidas`/`no_aplica`): la leyenda-filtro del dashboard ya no
+    se queda sin datos al filtrar esos segmentos. Los grupos SOLO-pendientes
+    (sin entregas juzgadas) viajan con `pct: null`. MISMA prioridad de
+    clasificación que `_serie_ot` (pendiente ANTES de no_cumplio_cita — una
+    guía en curso no tiene veredicto). El corte `top` pasó de cumplimiento a
+    VOLUMEN (total de guías): ordenar por pct desc y recortar descartaba del
+    payload a los destinatarios con incumplimientos y filtrar «No cumplieron
+    cita» vaciaba el gráfico (el top-100 eran casi todos 100%)."""
     grupos: dict = {}
     for f in filas:
         clave = (f.get(campo) or "").strip() if isinstance(f.get(campo), str) else ""
         if not clave:
             continue
-        g = grupos.setdefault(clave, {"c": 0, "n": 0, "ncc": 0, "j": 0, "dt": 0, "t": 0})
+        g = grupos.setdefault(clave, {"c": 0, "n": 0, "ncc": 0, "j": 0, "dt": 0, "p": 0, "pv": 0, "na": 0, "t": 0})
         g["t"] += 1
         clave_ot = "ot_acido" if acido else "ot"
+        vencida = f.get("ot_acido_vencida") if acido else f.get("ot_pendiente_vencida")
         if f.get("devolucion_total"):
             g["dt"] += 1  # estado propio (cumple)
         elif f.get("novedad") or f.get("cumple_novedad"):
             g["j"] += 1
+        elif f.get("ot_pendiente"):
+            if vencida:
+                g["pv"] += 1
+            else:
+                g["p"] += 1
         elif acido and f.get("no_cumplio_cita"):
             g["ncc"] += 1  # fuera de franja: incumplimiento SOLO en el ácido
         elif f.get(clave_ot) == 1:
             g["c"] += 1
         elif f.get(clave_ot) == 0:
             g["n"] += 1
+        else:
+            g["na"] += 1
     out = []
     for clave, g in grupos.items():
         evaluables = g["c"] + g["n"] + g["ncc"] + g["j"] + g["dt"]
-        if evaluables <= 0:
-            continue
         out.append({
             "clave": clave,
             "cumplieron": g["c"],
@@ -1044,12 +1059,21 @@ def _ot_por_campo(filas: list, campo: str, top: int | None = None, acido: bool =
             "no_cumplieron_cita": g["ncc"],
             "con_novedad": g["j"],
             "devolucion_total": g["dt"],
+            "pendientes": g["p"],
+            "pendientes_vencidas": g["pv"],
+            "no_aplica": g["na"],
             "evaluables": evaluables,
             "total": g["t"],
-            "pct": round((g["c"] + g["j"] + g["dt"]) / evaluables * 100, 1),
+            "pct": round((g["c"] + g["j"] + g["dt"]) / evaluables * 100, 1) if evaluables else None,
         })
-    out.sort(key=lambda x: (-x["pct"], -x["evaluables"], x["clave"]))
-    return out[:top] if top else out
+    # (2026-12-19) Corte `top` por VOLUMEN (antes: por pct — descartaba a los
+    # incumplientes); el ORDEN de salida sigue siendo del más cumplido al
+    # menos, con los grupos sin evaluables (solo pendientes/no aplica) al final.
+    if top:
+        out.sort(key=lambda x: (-x["total"], -x["evaluables"], x["clave"]))
+        out = out[:top]
+    out.sort(key=lambda x: (x["pct"] is None, -(x["pct"] or 0), -x["evaluables"], x["clave"]))
+    return out
 
 
 def _mapa_novedades_ot() -> dict:

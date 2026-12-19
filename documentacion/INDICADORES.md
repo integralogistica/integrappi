@@ -56,6 +56,37 @@ Local: `http://localhost:3000/integrapp/indicadores`
 
 ---
 
+## 0-bis. Cambios del 2026-12-19 (leyenda-filtro vs. desagregado ciudad/destinatario)
+
+**Síntomas que lo motivaron** (portal fresenius-kabi): filtrar la leyenda por
+«No cumplieron cita» vaciaba el gráfico «On Time por destinatario» («No hay
+guías evaluables para desagregar en el período»), y filtrar «Pendientes
+vencidas» dejaba el gráfico lleno de destinatarios al 100%.
+
+1. **`_ot_por_campo` (backend) — corte `top=100` ahora por VOLUMEN** (total de
+   guías del grupo; antes por pct DESC): ordenar por cumplimiento y recortar
+   descartaba del payload a los destinatarios con incumplimientos (el top-100
+   eran casi todos 100%) — la serie del gráfico por período NO se recorta, por
+   eso el segmento se veía ahí pero no desagregado. El ORDEN de salida sigue
+   siendo del más cumplido al menos. Cuidado: un destinatario chico cuyo
+   ÚNICO guía es el incumplido puede quedar fuera del corte (volumen 1) —
+   conocido y aceptado.
+2. **`_ot_por_campo` — + conteos NO evaluables por grupo**
+   (`pendientes`/`pendientes_vencidas`/`no_aplica`) y los grupos
+   SOLO-pendientes (sin entregas juzgadas) viajan con **`pct: null`**. Misma
+   prioridad de clasificación que `_serie_ot` (pendiente ANTES de
+   no_cumplio_cita).
+3. **`filtrarOTCampo` (frontend) — selección SOLO no-evaluable**: con las
+   claves nuevas, quedan los grupos con ≥1 guía del segmento elegido,
+   ordenados por ese conteo (la barra sigue mostrando el % OT real del grupo;
+   pct null → «—» y barra gris). Con backend viejo (sin claves) el gráfico
+   queda como estaba → **deploy backend PRIMERO** (front degradable).
+4. **Null-safety del pct en el front** (`colorOTCampo`/`colorOTCampoTexto`/
+   `pctCampoTxt`): grupos sin evaluables pintan gris/«—» en móvil, escritorio,
+   tooltip y lista táctil. El tooltip y el detalle móvil ahora muestran los
+   conteos de Pendientes/Vencidas/No aplica.
+5. Tests: `OTPorCampoConteosTests` (3, en `tests/test_ot_pendientes.py`).
+
 ---
 
 ## 1. Visión general
@@ -219,8 +250,8 @@ con `<DashboardCliente clienteId="<id>" />`.
   el frontend YA NO agrupa en el navegador) + 1ª página de filas (200). Cache TTL 300 s
   en el router (lo limpia `POST /citas`); pool `ThreadedConnectionPool` 1-5 lazy en
   `bd_postgres.py`. **Dieta del payload (2026-11-05)**: `ot_por_destinatario` con **top
-  100** por cumplimiento (antes ~1.350 ítems = 180KB, la mitad del payload; ciudades van
-  completas) y `?sin_filas=1` (lo envía el portal externo, que no renderiza la tabla:
+  100** (antes ~1.350 ítems = 180KB, la mitad del payload; ciudades van
+  completas; **2026-12-19: el corte pasó de cumplimiento a VOLUMEN** — ver §0-bis) y `?sin_filas=1` (lo envía el portal externo, que no renderiza la tabla:
   `filas=[]` y `paginacion.total=len(minimas)`; el dashboard interno sigue igual). Año
   Kabi: 372KB → **~53KB (−86%)**; `sin_filas` viaja en la clave de la cache. XLSX
   (SheetJS, 90KB gz) pasó a **import dinámico al clic** en los 4 exports del

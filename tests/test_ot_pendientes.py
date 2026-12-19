@@ -632,5 +632,68 @@ class FilaPendienteHelperTests(unittest.TestCase):
         self.assertEqual([r["dias_vs_limite"] for r in en_curso], [-5, -1, None])
 
 
+class OTPorCampoConteosTests(unittest.TestCase):
+    """(2026-12-19) _ot_por_campo: conteos NO evaluables por grupo, grupos
+    solo-pendientes con pct None y corte `top` por VOLUMEN (antes por pct —
+    descartaba del payload a los destinatarios con incumplimientos)."""
+
+    def test_conteos_no_evaluables_y_grupo_solo_pendientes(self):
+        filas = [
+            {"destinatario": "A", "ot": 1},
+            {"destinatario": "A", "ot_pendiente": True, "ot_pendiente_vencida": True},
+            {"destinatario": "B", "ot_pendiente": True, "ot_pendiente_vencida": False},
+            {"destinatario": "C", "ot": None},  # sin promesa evaluable
+        ]
+        grupos = {g["clave"]: g for g in indicadores_cliente._ot_por_campo(filas, "destinatario")}
+        self.assertEqual(grupos["A"]["pendientes_vencidas"], 1)
+        self.assertEqual(grupos["A"]["pendientes"], 0)
+        self.assertEqual(grupos["A"]["evaluables"], 1)
+        # B SOLO pendiente: viaja (antes se descartaba por evaluables 0) con
+        # pct None — la leyenda-filtro «Pendientes» tiene qué mostrar.
+        self.assertEqual(grupos["B"]["pendientes"], 1)
+        self.assertEqual(grupos["B"]["evaluables"], 0)
+        self.assertIsNone(grupos["B"]["pct"])
+        self.assertEqual(grupos["C"]["no_aplica"], 1)
+        self.assertIsNone(grupos["C"]["pct"])
+        # los grupos sin evaluables quedan AL FINAL del orden de salida
+        claves = [g["clave"] for g in indicadores_cliente._ot_por_campo(filas, "destinatario")]
+        self.assertEqual(claves[0], "A")
+        self.assertEqual(set(claves[1:]), {"B", "C"})
+
+    def test_top_corta_por_volumen_no_por_cumplimiento(self):
+        """El recorte top=100 debe conservar a los destinatarios con MUCHO
+        volumen aunque incumplan — antes el orden por pct los eliminaba y la
+        leyenda «No cumplieron (cita)» vaciaba el gráfico."""
+        filas = [
+            # GRANDE: 10 guías, 1 incumplida (90%)
+            *[{"destinatario": "GRANDE", "ot": 1} for _ in range(9)],
+            {"destinatario": "GRANDE", "ot": 0},
+        ]
+        # 120 destinatarios chicos al 100% (antes ocupaban TODO el top-100)
+        for i in range(120):
+            filas.append({"destinatario": f"CHICO {i:03d}", "ot": 1})
+        recortados = indicadores_cliente._ot_por_campo(filas, "destinatario", top=100)
+        claves = {g["clave"] for g in recortados}
+        self.assertIn("GRANDE", claves)
+        # los 120 chicos empatan en volumen (1 guía) → desempate por clave:
+        # CHICO 000..099 llenan el resto del corte
+        self.assertIn("CHICO 000", claves)
+        self.assertNotIn("CHICO 119", claves)
+        # el orden de SALIDA sigue siendo del más cumplido al menos (los 100%
+        # arriba, GRANDE con 90% al final)
+        self.assertEqual(recortados[-1]["clave"], "GRANDE")
+        self.assertEqual(recortados[0]["pct"], 100.0)
+
+    def test_pendiente_se_clasifica_antes_que_la_franja(self):
+        """Misma prioridad que _serie_ot: una guía EN CURSO con marca de franja
+        (no debería coexistir, pero defensivo) cuenta como pendiente, no ncc."""
+        filas = [
+            {"destinatario": "A", "ot_pendiente": True, "no_cumplio_cita": True},
+        ]
+        grupos = indicadores_cliente._ot_por_campo(filas, "destinatario", acido=True)
+        self.assertEqual(grupos[0]["pendientes"], 1)
+        self.assertEqual(grupos[0]["no_cumplieron_cita"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
