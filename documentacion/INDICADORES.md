@@ -85,7 +85,15 @@ vencidas» dejaba el gráfico lleno de destinatarios al 100%.
    `pctCampoTxt`): grupos sin evaluables pintan gris/«—» en móvil, escritorio,
    tooltip y lista táctil. El tooltip y el detalle móvil ahora muestran los
    conteos de Pendientes/Vencidas/No aplica.
-5. Tests: `OTPorCampoConteosTests` (3, en `tests/test_ot_pendientes.py`).
+5. **Etiqueta del destinatario CLICABLE en el eje Y** (`tickDestCampo` en
+   `graficoOTCampo`): con % 0 la barra no tiene ancho y con «—» no existe —
+   el NOMBRE abre el modal de entregas (misma superficie estable siempre).
+   Mismo patrón y trampas de recharts que `tickSegmentoDia` (texto en
+   `payload.value`, y = CENTRO de la fila, alto de fila = height ÷
+   `visibleTicksCount` acotado 16..28, hit-area con rect transparente ATRÁS;
+   reutiliza la clase `DC-tickSegmento`). Ciudad conserva el tick plano.
+   El subtítulo del destinatario dice «clic en una barra o en el nombre».
+6. Tests: `OTPorCampoConteosTests` (3, en `tests/test_ot_pendientes.py`).
 
 ---
 
