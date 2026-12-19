@@ -1272,6 +1272,10 @@ def get_guias_cliente(
                                description="(2026-10-30) Zoom de día del portal: acota TODO el payload "
                                            "(resumen, series y OT por ciudad/destinatario) a las guías "
                                            "EMITIDAS ese día (fecha_emision)"),
+    dia_promesa: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$",
+                               description="(2026-12-19) Zoom de día del gráfico gemelo «· Fecha promesa»: "
+                                           "acota TODO el payload a las guías JUZGADAS ese día "
+                                           "(fecha_promesa = cita o promesa, DESPUÉS de calcular el OT)"),
     destinatario: Optional[List[str]] = Query(None,
                                description="(2026-10-30) Filtro por cliente final (destinatario del TMS); "
                                            "repetir el parámetro para varios"),
@@ -1310,7 +1314,7 @@ def get_guias_cliente(
             raise HTTPException(status_code=422, detail=f"Tipo de servicio desconocido: {', '.join(sorted(invalidos))}")
 
     clave = (cliente_id, tuple(sorted(anio or [])), tuple(sorted(mes or [])), grupo or "", dia or "",
-             tuple(sorted(destinatario or [])), tuple(sorted(tipo_servicio or [])), sin_filas)
+             dia_promesa or "", tuple(sorted(destinatario or [])), tuple(sorted(tipo_servicio or [])), sin_filas)
     ahora = _time.monotonic()
     hit = _CACHE_GUIAS.get(clave)
     if hit and ahora - hit[0] < _CACHE_TTL:
@@ -1334,6 +1338,13 @@ def get_guias_cliente(
         if tipo_servicio:
             sel_tipos = set(tipo_servicio)
             minimas = [f for f in minimas if f.get("tipo_servicio") in sel_tipos]
+        # (2026-12-19) Zoom de día del gráfico «· Fecha promesa»: el corte es
+        # por la fecha CONTRA LA QUE SE JUZGÓ (cita o promesa) — esa fecha solo
+        # existe DESPUÉS de _calcular_ot_filas, a diferencia de `dia`
+        # (fecha_emisión, columna cruda del TMS). Mismo criterio de bucketeo
+        # que _serie_ot(campo="fecha_promesa").
+        if dia_promesa:
+            minimas = [f for f in minimas if f.get("fecha_promesa") == dia_promesa]
         t_min = _time.perf_counter() - t0
 
         # Resumen (los ot_* salen de la MISMA pasada — consistencia garantizada).

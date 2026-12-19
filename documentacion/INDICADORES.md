@@ -93,7 +93,26 @@ vencidas» dejaba el gráfico lleno de destinatarios al 100%.
    `visibleTicksCount` acotado 16..28, hit-area con rect transparente ATRÁS;
    reutiliza la clase `DC-tickSegmento`). Ciudad conserva el tick plano.
    El subtítulo del destinatario dice «clic en una barra o en el nombre».
-6. Tests: `OTPorCampoConteosTests` (3, en `tests/test_ot_pendientes.py`).
+6. **Día compartido entre los DOS «On Time por período» + clics del gemelo**:
+   el zoom de día ya NO es exclusivo del «· Fecha despacho». El día es UNO
+   (`diaOT`) + origen (`diaCampoOT` 'emision'|'promesa'): clic en barra diaria
+   (o segmento) del gemelo «· Fecha promesa» → día con origen 'promesa' →
+   backend `?dia_promesa=` (NUEVO: corta `minimas` por `fecha_promesa`
+   DESPUÉS de `_calcular_ot_filas` — esa fecha solo existe tras el cálculo,
+   a diferencia de `dia` que corta por `fecha_emision` cruda; en la clave de
+   la cache). El gráfico originario muestra el ZOOM (barras horizontales +
+   modal con las guías de ese día+segmento); el OTRO gráfico renderiza su
+   vista normal SOBRE la población filtrada con badge «Día» — el filtro
+   aplica a ambos, en uno u otro sentido. El gemelo gana TODOS los clics de
+   su hermano: barra mensual → aplica filtro de mes, barra diaria → zoom,
+   segmento → modal directo, etiquetas del zoom clicables
+   (`hacerTickSegmentoDia(campo)` factory). Modal del detalle, modal de
+   destinatario y Excel del OT filtran por la fecha del ORIGEN
+   (emisión/promesa); chip «Día (promesa)» cuando aplica; el tooltip rotula
+   la fecha con su campo. Toggle Mensual/Diario de cada gráfico solo baja el
+   día si el zoom vino de ESE gráfico. ⚠️ **deploy backend PRIMERO**
+   (`dia_promesa` no existe en el backend viejo; el front degrada: el zoom
+   del gemelo no filtraría). Suite OK (1405) + tsc limpio.
 
 ---
 
