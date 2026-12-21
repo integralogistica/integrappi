@@ -1010,6 +1010,10 @@ def _calcular_ot_filas(filas: list) -> None:
         # con la que SE JUZGÓ la guía (manual o agendada), para trazabilidad.
         f["cita_entrega"] = cita_manual.isoformat() if cita_manual else None
         f["fecha_cita_usada"] = cita.isoformat() if cita else None
+        # (2026-12-21) Fecha de entrega YA PARSEADA (la cruda del TMS viaja en
+        # fecha_entrega como 'D/M/YYYY' o basura y NO se puede comparar por
+        # día contra el ISO de la cita) — la usa el cumplimiento de citas.
+        f["fecha_entrega_usada"] = entrega.isoformat() if entrega else None
         # (2026-12-18) Franja de la cita manual TAL COMO SE JUZGÓ (con la
         # gabela ya aplicada si inicio == fin): para la columna «Franja cita»
         # de las tablas de detalle — muestra el criterio real del veredicto.
@@ -1455,6 +1459,9 @@ def get_guias_cliente(
             f.get("ciudad_destino") for f in minimas
             if f.get("estado") == ESTADO_ENTREGADO and f.get("ciudad_destino")
         }
+        # (2026-12-21) Cumplimiento de citas (card 📅 de la pestaña Operación):
+        # entregadas con cita juzgadas CON FRANJA — mismos flags de la pasada.
+        resumen_citas = _resumen_citas(minimas)
 
         # (2026-11-05) sin_filas: sin la 1ª página (el portal externo no
         # renderiza la tabla — sus exports traen las filas por /guias/filas).
@@ -1503,6 +1510,9 @@ def get_guias_cliente(
                 "ot_acido_pct": round(
                     (ot_acido_cumplen + con_novedad + devolucion_total_n) / ot_acido_evaluables * 100, 1
                 ) if ot_acido_evaluables else None,
+                # (2026-12-21) Card «Cumplimiento de citas» (Operación):
+                # % con franja sobre las entregadas con cita del filtro.
+                **resumen_citas,
             },
             "serie_mensual": _serie_ot(minimas, 7),
             "serie_diaria": _serie_ot(minimas, 10),
@@ -1584,6 +1594,81 @@ def _fila_pendiente(f: dict, hoy: date) -> dict:
     }
 
 
+# (2026-12-21) Cumplimiento de CITAS (card 📅 de la pestaña Operación):
+# veredicto de la VENTANA de cita para una guía ENTREGADA con cita, medido
+# CON FRANJA (mismo criterio de la marca `no_cumplio_cita` del modo ácido).
+# Regla (en orden, mutuamente excluyente):
+#   - entrega DESPUÉS del día de la cita            → 'no_dia'
+#   - entrega el día de la cita tras el cierre de
+#     franja (`no_cumplio_cita`, hora_llegada −2h)  → 'no_franja'
+#   - resto (entrega ANTES de la cita, franja
+#     desconocida o sin hora_llegada)               → 'cumplio'
+# Las novedades justificadas ENTRAN al universo (amparan contra la PROMESA,
+# no contra la ventana de cita). Sin cita ni entrega evaluable → None.
+def _veredicto_cita(f: dict) -> Optional[str]:
+    entrega = f.get("fecha_entrega_usada")
+    cita = f.get("fecha_cita_usada")
+    if not entrega or not cita:
+        return None
+    if str(entrega)[:10] > str(cita)[:10]:
+        return "no_dia"
+    if f.get("no_cumplio_cita"):
+        return "no_franja"
+    return "cumplio"
+
+
+def _resumen_citas(filas: list) -> dict:
+    """Contadores del % de cumplimiento de citas del resumen de /guias:
+    universo = guías ENTREGADAS con cita y fecha de entrega evaluable
+    (mismas filas de la sección `citas` de /pendientes → los números de la
+    card y de la tabla SIEMPRE cuadran)."""
+    total = cumplen = no_dia = no_franja = 0
+    for f in filas:
+        v = _veredicto_cita(f)
+        if v is None or f.get("estado") != ESTADO_ENTREGADO:
+            continue
+        total += 1
+        if v == "cumplio":
+            cumplen += 1
+        elif v == "no_dia":
+            no_dia += 1
+        else:
+            no_franja += 1
+    return {
+        "citas_total": total,
+        "citas_cumplen": cumplen,
+        "citas_no_cumplen_dia": no_dia,
+        "citas_no_cumplen_franja": no_franja,
+        "citas_pct": round(cumplen / total * 100, 1) if total else None,
+    }
+
+
+def _fila_cita(f: dict, hoy: date) -> dict:
+    """Fila de la sección `citas` de /pendientes: la entrega con su franja,
+    hora de llegada (ya ajustada −2h) y el veredicto de la cita."""
+    fila = _fila_pendiente(f, hoy)
+    entrega = f.get("fecha_entrega_usada")
+    cita = f.get("fecha_cita_usada")
+    dias = None
+    if entrega and cita:
+        try:
+            dias = (date.fromisoformat(str(entrega)[:10]) - date.fromisoformat(str(cita)[:10])).days
+        except ValueError:
+            dias = None
+    veredicto = _veredicto_cita(f)
+    fila.update({
+        "fecha_entrega": entrega,
+        "franja_cita": f.get("franja_cita"),
+        "hora_llegada": f.get("hora_llegada"),
+        "veredicto_cita": veredicto,
+        # Cumplió SIN franja u hora de llegada conocidas: juzgada SOLO por día
+        # (cita agendada sin horas, o histórico previo a hora_llegada).
+        "degradada": veredicto == "cumplio" and not (f.get("franja_cita") and f.get("hora_llegada")),
+        "dias_vs_cita": dias,
+    })
+    return fila
+
+
 @router.get("/{cliente_id}/pendientes")
 def get_pendientes_cliente(
     cliente_id: str,
@@ -1605,8 +1690,10 @@ def get_pendientes_cliente(
     justificada) quedan fuera: su segmento es «Con novedad», igual que en el
     gráfico. Orden: vencidas de la MÁS atrasada a la menos; en curso de la
     que vence primero a la que vence después; No aplica de la más reciente a
-    la más vieja. Cache TTL 300 s (lo limpian las
-    escrituras de citas/novedades)."""
+    la más vieja. (2026-12-21) Sección `citas`: TODAS las entregadas con cita
+    del filtro con su veredicto de cumplimiento CON FRANJA (card 📅 de la
+    pestaña Operación), de la más reciente a la más vieja. Cache TTL 300 s
+    (lo limpian las escrituras de citas/novedades)."""
     cliente = CLIENTES.get(cliente_id)
     if not cliente:
         raise HTTPException(status_code=404, detail=f"Cliente no registrado: {cliente_id}")
@@ -1641,8 +1728,18 @@ def get_pendientes_cliente(
             sel_tipos = set(tipo_servicio)
             minimas = [f for f in minimas if f.get("tipo_servicio") in sel_tipos]
         hoy = _hoy_colombia()
-        vencidas, en_curso, no_aplica, devoluciones = [], [], [], []
+        vencidas, en_curso, no_aplica, devoluciones, citas = [], [], [], [], []
         for f in minimas:
+            # (2026-12-21) Sección `citas` (card 📅 «Cumplimiento de citas»):
+            # TODAS las entregadas con cita del filtro — también las
+            # justificadas (la novedad ampara contra la PROMESA, no contra la
+            # ventana de cita) — con su veredicto CON FRANJA. Va PRIMERO: una
+            # entregada no pertenece a ninguna de las secciones en curso y
+            # así no la salta la rama de novedades.
+            if (f.get("estado") == ESTADO_ENTREGADO and f.get("fecha_cita_usada")
+                    and f.get("fecha_entrega_usada")):
+                citas.append(_fila_cita(f, hoy))
+                continue
             # (2026-12-18) «Devolución total» tiene sección propia en la
             # pestaña Operación (card ↩) — la carga volvió completa al
             # remitente; auto-cumple en el OT.
@@ -1666,12 +1763,19 @@ def get_pendientes_cliente(
         en_curso.sort(key=lambda r: r["dias_vs_limite"] if r["dias_vs_limite"] is not None else 10**6)
         no_aplica.sort(key=lambda r: r["fecha_emision"] or "", reverse=True)
         devoluciones.sort(key=lambda r: r["fecha_emision"] or "", reverse=True)
+        # Citas: la entrega más reciente primero (como No aplica/devoluciones;
+        # el usuario reordena por columna en la tabla del portal).
+        citas.sort(key=lambda r: r["fecha_entrega"] or "", reverse=True)
         payload = {
             "cliente": cliente["nombre"],
             "vencidas": vencidas,
             "pendientes": en_curso,
             "no_aplica": no_aplica,
             "devoluciones": devoluciones,
+            # (2026-12-21) Card «Cumplimiento de citas»: TODAS las entregadas
+            # con cita del filtro + veredicto (cuadran con citas_* del resumen
+            # de /guias con los mismos filtros).
+            "citas": citas,
             "generado": hoy.isoformat(),
         }
         _CACHE_PENDIENTES[clave] = (ahora, payload)

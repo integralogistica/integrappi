@@ -146,6 +146,65 @@ registro **− 2 horas**. Pedido desde el portal fresenius-kabi (dashboard y
 
 ---
 
+## 0-quater. Cambios del 2026-12-21 (tarde — card «Cumplimiento de citas» + tablas de detalle)
+
+1. **Pestaña Operación (portal): 4ª card CLICABLE 📅 «Cumplimiento de citas»**
+   con el % medido **CON FRANJA** (mismo criterio de la marca `no_cumplio_cita`
+   del ácido): universo = guías **ENTREGADAS con cita y entrega evaluable**
+   (`fecha_cita_usada` + nueva fila `fecha_entrega_usada`; novedades
+   justificadas ENTRAN — amparan contra la promesa, no contra la ventana de
+   cita). Veredicto por fila (`_veredicto_cita`, en orden, excluyentes):
+   entrega **después** del día de la cita → `no_dia`; el día de la cita pero
+   tras el cierre de franja (`hora_llegada` −2h, gabela 3h) → `no_franja`;
+   resto (entrega **antes** de la cita también cumple; sin franja u hora se
+   juzga solo por día → `degradada`) → `cumplio`. Contadores en el resumen de
+   `/guias` (`citas_total`/`citas_cumplen`/`citas_no_cumplen_dia`/
+   `citas_no_cumplen_franja`/`citas_pct`, helper `_resumen_citas`); la card
+   muestra el % con la escala `colorOTTexto` + «X de Y guías»
+   (`.DC-opStatSub`).
+2. **Detalle al clic = sección `citas` NUEVA de `/pendientes`** (mismo cache e
+   invalidación): TODAS las entregadas con cita del filtro (la clasificación
+   va AL INICIO del loop, antes de la rama de novedades), fila `_fila_cita`
+   (base `_fila_pendiente` + `fecha_entrega`/`franja_cita`/`hora_llegada`/
+   `veredicto_cita`/`degradada`/`dias_vs_cita`), la más reciente primera —
+   `len(citas) == citas_total` del resumen con los mismos filtros por
+   construcción. Tabla con `COLUMNAS_CITAS` propias, chip de veredicto
+   (`DC-chipCita*`: verde/rojo «día»/ámbar «franja», title explicativo con
+   la degradación), buscador/orden/guía→Trazabilidad y Excel
+   `cumplimiento-citas_*.xlsx` (fix colateral: `devoluciones` ya no cae en
+   el nombre `no-aplica`). El front NO recalcula el veredicto.
+3. **Modal de detalle del día/segmento y modal del destinatario (gerenciales)**:
+   columna «Días háb.» ELIMINADA y «Días base de promesa» renombrada
+   **«Lead time»** a pedido del área (solo la tabla visible; el Excel ya lo
+   decía). El informe de guías del dashboard interno NO cambió.
+4. **Tests**: `FechaEntregaUsadaTests` (3) + `ResumenCitasTests` (7) +
+   `FilaCitaHelperTests` (4) en `tests/test_ot_pendientes.py`. Suite OK
+   (1434) + tsc limpio. **Deploy: backend PRIMERO** (la card solo se
+   renderiza si el resumen trae `citas_total`; con backend viejo no aparece
+   y la tabla nunca se puede abrir). ⚠️ La `hora_llegada` solo existe desde
+   2026-12 (Bot 001): el histórico sin hora se juzga por día (benévolo).
+5. **(mismo día, UX) Detalle de las cards de Operación en MODAL a pantalla
+   completa** para TODAS las cards clicables (antes la tabla se abría abajo):
+   overlay `DC-modalFondo` + `DC-modalCard DC-modalPendCard` (98vw/96vh,
+   misma animación `DC-modalEntra`), cierre con ✕, clic en el fondo o
+   **Escape** (useEffect propio). **Paginación client-side** de a
+   `POR_PAGINA_PEND = 50` con footer «Mostrando X–Y de Z» + botones ‹ n n n ›
+   (ventana alrededor de la actual con «…»); la página se resetea al abrir
+   la card, al buscar y al reordenar, y se acota si el buscador encoge el
+   total. ⚠️ CSS: los overrides del modal van con selectores COMPUESTOS
+   (`.DC-modalCard.DC-modalPendCard` / `.DC-detalleDiaTabla.DC-pendTablaModal`)
+   porque los originales viven más abajo en `estilos.css` y los pisan.
+   Cards de Operación MÁS COMPACTAS (`.DC-opStats` minmax 200→150px,
+   paddings/fuentes reducidos — 7 cards reparten mejor). El fetch sigue
+   trayendo la sección completa (cacheado); la paginación evita el render
+   de miles de filas de golpe.
+6. **(mismo día) Cards de Operación AGRUPADAS en dos filas con caption**:
+   «Actividad del período» (📦/👥/📍 INFORMATIVAS — `DC-opStatInfo`, filo
+   neutro #94a3b8 y sin elevación de hover, no invitan al clic) y
+   «Seguimiento · clic en una card para ver su detalle» (🔴/🕒/↩/📅
+   clicables, filo verde + flecha ▾). Envoltorio `DC-opGrupos`/`DC-opGrupo`
+   + `DC-opGrupoTitulo`/`DC-opGrupoNota`.
+
 ## 1. Visión general
 
 Cada módulo de indicadores es un dashboard independiente que cuelga del menú

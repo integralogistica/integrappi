@@ -722,5 +722,142 @@ class OTPorCampoConteosTests(unittest.TestCase):
         self.assertEqual(grupos[0]["no_cumplieron_cita"], 0)
 
 
+class FechaEntregaUsadaTests(unittest.TestCase):
+    """(2026-12-21) _calcular_ot_filas persiste la entrega YA PARSEADA en
+    `fecha_entrega_usada` (la cruda del TMS no se puede comparar por día
+    contra el ISO de la cita) — la usa el cumplimiento de citas."""
+
+    def _calcular(self, fila: dict) -> dict:
+        with patch.object(indicadores_cliente, "_mapa_citas_agendadas", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_citas_entrega", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_novedades_siscore", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_guias_anuladas", lambda: {}), \
+             patch.object(indicadores_cliente, "_mapa_tiempos_carga",
+                          lambda: {"par": {}, "mun": {"BOGOTA DC": 1}}), \
+             patch.object(indicadores_cliente, "_mapa_tiempos_st", lambda: {"par": {}, "mun": {}}), \
+             patch.object(indicadores_cliente, "_ciudad_y_dpto",
+                          lambda f, usar_origen: ("BOGOTA DC", "CUNDINAMARCA")):
+            indicadores_cliente._calcular_ot_filas([fila])
+        return fila
+
+    def test_iso_cuando_hay_entrega(self):
+        fila = self._calcular(_fila_ot(fecha_entrega="2026-11-10"))
+        self.assertEqual(fila["fecha_entrega_usada"], "2026-11-10")
+
+    def test_none_sin_entrega(self):
+        fila = self._calcular(_fila_ot(fecha_entrega=None))
+        self.assertIsNone(fila["fecha_entrega_usada"])
+
+    def test_none_fecha_basura(self):
+        fila = self._calcular(_fila_ot(fecha_entrega="0000-00-00"))
+        self.assertIsNone(fila["fecha_entrega_usada"])
+
+
+def _fila_cita_entregada(**extra) -> dict:
+    """Fila sintética de ENTREGADA con cita el 2026-12-10 (mismo día,
+    dentro de franja por defecto) para _resumen_citas/_fila_cita."""
+    fila = {
+        "guia": "999321",
+        "estado": "ENTREGADO",
+        "fecha_cita_usada": "2026-12-10",
+        "fecha_entrega_usada": "2026-12-10",
+        "franja_cita": "08:00–12:00",
+        "hora_llegada": "10:30",
+        "no_cumplio_cita": False,
+    }
+    fila.update(extra)
+    return fila
+
+
+class ResumenCitasTests(unittest.TestCase):
+    """(2026-12-21) % de cumplimiento de citas del resumen de /guias: universo
+    = ENTREGADAS con cita y entrega evaluable; veredicto con franja."""
+
+    def test_entrega_antes_de_la_cita_cumple(self):
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(fecha_entrega_usada="2026-12-08")])
+        self.assertEqual(r["citas_total"], 1)
+        self.assertEqual(r["citas_cumplen"], 1)
+        self.assertEqual(r["citas_pct"], 100.0)
+
+    def test_mismo_dia_fuera_de_franja_no_cumple(self):
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(no_cumplio_cita=True, hora_llegada="15:00")])
+        self.assertEqual(r["citas_cumplen"], 0)
+        self.assertEqual(r["citas_no_cumplen_franja"], 1)
+        self.assertEqual(r["citas_pct"], 0.0)
+
+    def test_entrega_despues_del_dia_no_cumple(self):
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(fecha_entrega_usada="2026-12-12")])
+        self.assertEqual(r["citas_no_cumplen_dia"], 1)
+        self.assertEqual(r["citas_pct"], 0.0)
+
+    def test_sin_franja_u_hora_cumple_juzgada_por_dia(self):
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(franja_cita=None, hora_llegada=None)])
+        self.assertEqual(r["citas_cumplen"], 1)
+
+    def test_pct_mezclado(self):
+        filas = [
+            _fila_cita_entregada(guia="1"),  # cumple
+            _fila_cita_entregada(guia="2", fecha_entrega_usada="2026-12-12"),  # no_dia
+            _fila_cita_entregada(guia="3", no_cumplio_cita=True),  # no_franja
+            _fila_cita_entregada(guia="4", fecha_entrega_usada="2026-12-09"),  # cumple (antes)
+        ]
+        r = indicadores_cliente._resumen_citas(filas)
+        self.assertEqual(r["citas_total"], 4)
+        self.assertEqual(r["citas_cumplen"], 2)
+        self.assertEqual(r["citas_no_cumplen_dia"], 1)
+        self.assertEqual(r["citas_no_cumplen_franja"], 1)
+        self.assertEqual(r["citas_pct"], 50.0)
+
+    def test_fuera_del_universo(self):
+        r = indicadores_cliente._resumen_citas([
+            _fila_cita_entregada(guia="1"),
+            _fila_cita_entregada(guia="2", fecha_cita_usada=None),  # sin cita
+            _fila_cita_entregada(guia="3", estado="PENDIENTE"),  # no entregada
+            _fila_cita_entregada(guia="4", fecha_entrega_usada=None),  # entrega no evaluable
+        ])
+        self.assertEqual(r["citas_total"], 1)
+
+    def test_total_cero_pct_none(self):
+        self.assertIsNone(indicadores_cliente._resumen_citas([])["citas_pct"])
+
+
+class FilaCitaHelperTests(unittest.TestCase):
+    """(2026-12-21) Fila de la sección `citas` de /pendientes: hereda la base
+    de _fila_pendiente y añade franja/hora/veredicto/días vs cita."""
+
+    def test_no_dia_con_dias_vs_cita(self):
+        fila = _fila_cita_entregada(fecha_entrega_usada="2026-12-12",
+                                    destinatario="CLINICA X", ciudad_destino="BOGOTA DC")
+        r = indicadores_cliente._fila_cita(fila, date(2026, 12, 21))
+        self.assertEqual(r["veredicto_cita"], "no_dia")
+        self.assertEqual(r["dias_vs_cita"], 2)
+        self.assertEqual(r["destinatario"], "CLINICA X")  # hereda la base
+        self.assertFalse(r["degradada"])
+
+    def test_no_franja(self):
+        fila = _fila_cita_entregada(no_cumplio_cita=True)
+        r = indicadores_cliente._fila_cita(fila, date(2026, 12, 21))
+        self.assertEqual(r["veredicto_cita"], "no_franja")
+        self.assertEqual(r["dias_vs_cita"], 0)
+        self.assertFalse(r["degradada"])
+
+    def test_cumple_degradada_sin_franja_u_hora(self):
+        fila = _fila_cita_entregada(franja_cita=None, hora_llegada=None)
+        r = indicadores_cliente._fila_cita(fila, date(2026, 12, 21))
+        self.assertEqual(r["veredicto_cita"], "cumplio")
+        self.assertTrue(r["degradada"])
+
+    def test_cumple_con_franja_no_degradada(self):
+        r = indicadores_cliente._fila_cita(_fila_cita_entregada(), date(2026, 12, 21))
+        self.assertEqual(r["veredicto_cita"], "cumplio")
+        self.assertFalse(r["degradada"])
+        self.assertEqual(r["franja_cita"], "08:00–12:00")
+        self.assertEqual(r["hora_llegada"], "10:30")
+
+
 if __name__ == "__main__":
     unittest.main()

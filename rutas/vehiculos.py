@@ -3385,6 +3385,36 @@ def _avisar_correccion_placa(correo: Optional[str], vieja: str, nueva: str) -> N
         print(f"[corregir-placa] No se pudo enviar el aviso a {correo}: {e}")
 
 
+def _avisar_reasignacion_responsable(correo: Optional[str], placa: str) -> None:
+    """
+    Correo best-effort (Resend) al NUEVO responsable avisando que la ficha de
+    la placa le fue entregada. Fire-and-forget: un fallo JAMÁS tumba la
+    reasignación (patrón de _avisar_correccion_placa).
+    """
+    try:
+        destinatario = (correo or "").strip()
+        if not destinatario or not RESEND_API_KEY:
+            return
+        cuerpo_html = f"""
+        <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px;">
+            <h2 style="color: #006f7a;">La placa {placa} ahora es tuya</h2>
+            <p>Hola. El área de Seguridad te asignó como responsable de la ficha
+            del vehículo <b>{placa}</b> en <b>IntegraApp</b>.</p>
+            <p>Ingresa con tu cuenta y la encontrarás en tu panel: podrás ver sus
+            datos, documentos e invitar conductores.</p>
+            <hr style="border: 0; border-top: 1px solid #eee; margin-top: 30px;">
+            <p style="font-size: 12px; color: #999;">Notificación automática de IntegraApp.</p>
+        </div>"""
+        email = resend.Emails.send({
+            "from": MAIL_FROM, "to": [destinatario],
+            "subject": f"🚚 La placa {placa} fue asignada a tu cuenta",
+            "html": cuerpo_html,
+        })
+        print(f"[reasignar] Correo de aviso enviado a {destinatario}. ID: {email}")
+    except Exception as e:
+        print(f"[reasignar] No se pudo enviar el aviso a {correo}: {e}")
+
+
 @ruta_vehiculos.put("/corregir-placa")
 async def corregir_placa(
     placa: str = Form(...),
@@ -3479,6 +3509,150 @@ async def corregir_placa(
             "placa_anterior": vieja,
             "placa": nueva,
             "invitacion_pendiente": invitacion_pendiente,
+        },
+    )
+
+
+@ruta_vehiculos.put("/reasignar-responsable/{placa}")
+async def reasignar_responsable(
+    placa: str,
+    id_usuario: str = Form(...),
+    editado_por: Optional[str] = Form(None),
+    via: Optional[str] = Form(None),
+    motivo: Optional[str] = Form(None),
+):
+    """
+    (2026-12-21, pedido del usuario) Cambio de RESPONSABLE de una ficha
+    EXISTENTE: Seguridad/Admin entrega la placa a otra cuenta cuando el
+    tenedor dueño de la ficha ya no puede operarla (fallecimiento — caso real
+    QJY400 con propietario y tenedor fallecidos —, venta, herencia).
+
+    Hasta ahora esto era IMPOSIBLE: `asignar-responsable` solo vincula
+    BORRADORES del alta (409 si la placa ya tiene responsable), `/crear`
+    rechaza la placa ("ya está registrada") y `idUsuario` está en
+    CLAVES_PROTEGIDAS — ningún endpoint lo tocaba.
+
+    - Solo Seguridad/Admin (mismo guard de corregir-placa: cambia la tenencia
+      de la ficha, no un dato del vehículo).
+    - NO cambia el estado del vehículo ni dispara re-revisión (misma decisión
+      que corregir-placa: la ficha, datos y documentos quedan idénticos; si la
+      PERSONA del tenedor cambió, sus datos y documentos se actualizan aparte
+      en la pestaña Datos — ese flujo baja a revisión y re-dispara los estudios
+      con la cédula nueva).
+    - El responsable ANTERIOR queda en auditoría (correo viejo → nuevo +
+      motivo, acción `responsable_reasignado`); si ya no le queda ninguna
+      placa, la respuesta lo dice (`anterior_sin_placas`) para que Seguridad
+      lo desactive desde «Cuentas sin vehículo».
+    """
+    # Guard EXCLUSIVO de Seguridad/Admin (copia de corregir-placa: cambia la
+    # tenencia de la ficha — más estricto que actualizar-estado, que solo
+    # excluye al padrino).
+    if (via or "") != "seguridad":
+        raise HTTPException(
+            status_code=403,
+            detail="Solo Seguridad puede reasignar el responsable de un vehículo.",
+        )
+    perfil_actor = _perfil_de_actor(editado_por)
+    if perfil_actor in ("PADRINO", "CONDUCTOR", "TENEDOR") or \
+            (perfil_actor is not None and perfil_actor not in ("SEGURIDAD", "ADMIN")):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo Seguridad o Admin pueden reasignar el responsable de un vehículo.",
+        )
+
+    placa_limpia = placa.strip().upper()
+    vehiculo = coleccion_vehiculos.find_one({"placa": placa_limpia})
+    if not vehiculo:
+        raise HTTPException(status_code=404, detail="Vehículo no encontrado.")
+    # Un RECHAZADO es de solo lectura para todos (mismo candado de actualizar-estado).
+    _asegurar_editable(vehiculo)
+
+    # Cuenta NUEVA: debe existir y estar activa.
+    try:
+        cuenta = coleccion_conductores_cuenta.find_one(
+            {"_id": _a_objectid(id_usuario)}, {"clave": 0})
+    except Exception:
+        cuenta = None
+    if not cuenta:
+        raise HTTPException(status_code=404, detail="Cuenta no encontrada.")
+    if cuenta.get("activo") is False:
+        raise HTTPException(
+            status_code=409,
+            detail=f"La cuenta {cuenta.get('correo', '')} está desactivada: no puede "
+                   "recibir la ficha. Actívala o crea una cuenta nueva.",
+        )
+
+    anterior = vehiculo.get("idUsuario")
+    if anterior == id_usuario:
+        # Idempotente (mismo patrón de asignar-responsable).
+        return JSONResponse(status_code=200, content={
+            "message": "El responsable ya estaba vinculado.",
+            "correo": cuenta.get("correo", ""),
+            "anterior_sin_placas": False,
+        })
+
+    # Correo del ANTERIOR para la auditoría (best-effort: cuentas legacy con
+    # _id string o borradas dejan el id tal cual).
+    correo_anterior = str(anterior) if anterior else "(sin responsable)"
+    if anterior:
+        try:
+            vieja = coleccion_conductores_cuenta.find_one(
+                {"_id": _a_objectid(anterior)}, {"correo": 1})
+            if vieja and vieja.get("correo"):
+                correo_anterior = vieja["correo"]
+        except Exception as e:
+            print(f"[reasignar] No se pudo resolver el correo del responsable anterior: {e}")
+
+    # Promoción (misma regla de /crear y asignar-responsable): el CONDUCTOR
+    # dueño de otra ficha ya es tenedor de facto — recibe esta y queda TENEDOR.
+    perfil_cuenta = (cuenta.get("perfil") or "CONDUCTOR").strip().upper()
+    if perfil_cuenta != "TENEDOR":
+        propios = coleccion_vehiculos.count_documents({"idUsuario": id_usuario})
+        if propios >= 1:
+            try:
+                coleccion_conductores_cuenta.update_one(
+                    {"_id": _a_objectid(id_usuario)}, {"$set": {"perfil": "TENEDOR"}})
+                print(f"[perfil] {id_usuario} promovido a TENEDOR al recibir la placa "
+                      f"{placa_limpia} (era dueño-conductor)")
+            except Exception as e:
+                print(f"[perfil] No se pudo promover a TENEDOR a {id_usuario}: {e}")
+
+    coleccion_vehiculos.update_one(
+        {"placa": placa_limpia},
+        {"$set": {"idUsuario": id_usuario, "responsable_pendiente": False}},
+    )
+
+    detalle = f"{correo_anterior} → {cuenta.get('correo', '')}"
+    if (motivo or "").strip():
+        detalle += f" · Motivo: {motivo.strip()[:150]}"
+    _registrar_auditoria(
+        placa_limpia, "responsable_reasignado", actor=editado_por,
+        via="seguridad", detalle=detalle,
+    )
+
+    # ¿El anterior quedó sin placas? (dueño, conductor 1 o 2): aparecerá en
+    # «Cuentas sin vehículo» y Seguridad podrá desactivarlo. Best-effort.
+    anterior_sin_placas = False
+    if anterior:
+        try:
+            restantes = coleccion_vehiculos.count_documents({"$or": [
+                {"idUsuario": anterior}, {"idConductor": anterior},
+                {"idConductor2": anterior},
+            ]})
+            anterior_sin_placas = restantes == 0
+        except Exception as e:
+            print(f"[reasignar] No se pudo contar las placas restantes de {anterior}: {e}")
+
+    # Aviso al nuevo responsable (fire-and-forget).
+    _avisar_reasignacion_responsable(cuenta.get("correo"), placa_limpia)
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "message": f"Responsable reasignado: {correo_anterior} → {cuenta.get('correo', '')}",
+            "correo_anterior": correo_anterior,
+            "correo": cuenta.get("correo", ""),
+            "anterior_sin_placas": anterior_sin_placas,
         },
     )
 
