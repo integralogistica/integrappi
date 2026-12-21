@@ -402,6 +402,24 @@ def _franja_efectiva(hora_inicio: Optional[str], hora_fin: Optional[str]) -> Opt
     return fin
 
 
+# (2026-12-21) La «Hora Llegada» del informe TMS es la hora en que el conductor
+# REGISTRA la entrega en la app — eso ocurre al TERMINAR la descarga, no cuando
+# el vehículo llegó. Criterio del área: llegada real ≈ registro − 2 horas.
+AJUSTE_HORA_LLEGADA_MIN = 2 * 60
+
+
+def _ajustar_hora_llegada(texto: Optional[str]) -> Optional[str]:
+    """'HH:MM' del TMS menos 2 horas (el registro es al finalizar la entrega).
+    Devuelve la hora normalizada 'HH:MM'; un registro anterior a las 02:00
+    queda en '00:00' (el día previo no es afirmable). None ante basura/ausente
+    — la fila conserva entonces el valor crudo (solo informativo)."""
+    minutos = _minutos_hora(texto)
+    if minutos is None:
+        return None
+    total = max(0, minutos - AJUSTE_HORA_LLEGADA_MIN)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
 def _pascua(anio: int) -> date:
     """Domingo de Pascua (algoritmo de Butcher/Meeus) — base de los festivos."""
     a, b, c = anio % 19, anio // 100, anio % 100
@@ -751,6 +769,15 @@ def _calcular_ot_filas(filas: list) -> None:
     anuladas_siscore = _mapa_guias_anuladas()
 
     for f in filas:
+        # (2026-12-21) Se descuentan 2 horas a la hora_llegada del TMS (el
+        # conductor registra al TERMINAR la entrega, no al llegar a descargar):
+        # tablas, chips, Excel, Trazabilidad y el juicio de la franja («No
+        # cumplieron cita») trabajan todos con la hora AJUSTADA. Si no es
+        # parseable se conserva el crudo (la franja ya lo ignora).
+        llegada_ajustada = _ajustar_hora_llegada(f.get("hora_llegada"))
+        if llegada_ajustada is not None:
+            f["hora_llegada"] = llegada_ajustada
+
         # ── 1. TIPO DE SERVICIO (fórmula BB del Excel) ──
         guia = str(f.get("guia") or "").strip().upper()
         nombre = str(f.get("nombre_cliente") or "").strip().upper()

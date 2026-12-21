@@ -109,10 +109,40 @@ vencidas» dejaba el gráfico lleno de destinatarios al 100%.
    (`hacerTickSegmentoDia(campo)` factory). Modal del detalle, modal de
    destinatario y Excel del OT filtran por la fecha del ORIGEN
    (emisión/promesa); chip «Día (promesa)» cuando aplica; el tooltip rotula
-   la fecha con su campo. Toggle Mensual/Diario de cada gráfico solo baja el
-   día si el zoom vino de ESE gráfico. ⚠️ **deploy backend PRIMERO**
+   la fecha con su campo. **Vista Mensual/Diario UNICA y compartida**
+   (`vistaOT` — se eliminó `vistaOTPromesa`): clic en una barra mensual o el
+   toggle de CUALQUIER de los dos gráficos pasa AMBOS a esa vista; cambiar de
+   vista baja el zoom de día. ⚠️ **deploy backend PRIMERO**
    (`dia_promesa` no existe en el backend viejo; el front degrada: el zoom
    del gemelo no filtraría). Suite OK (1405) + tsc limpio.
+
+---
+
+## 0-ter. Cambios del 2026-12-21 (hora_llegada − 2 horas)
+
+**Motivo (criterio del área):** la columna « Hora Llegada » del informe TMS es
+la hora en que el conductor **REGISTRA la entrega en la app** — eso ocurre al
+**TERMINAR** la descarga, no cuando el vehículo llegó. La llegada real ≈
+registro **− 2 horas**. Pedido desde el portal fresenius-kabi (dashboard y
+`?pestana=trazabilidad`), aplica a TODO el módulo.
+
+1. **`_ajustar_hora_llegada` (backend, `indicadores_cliente.py`)**: parsea la
+   hora y descuenta `AJUSTE_HORA_LLEGADA_MIN = 120`; registro anterior a las
+   02:00 → tope **00:00** (el día previo no es afirmable); basura/ausente →
+   None y la fila conserva el crudo (solo informativo, la franja ya lo ignora).
+2. **Punto ÚNICO de aplicación**: al inicio del loop de `_calcular_ot_filas`
+   — por ahí pasan `/guias` (dashboard, modales, Excel OT), `/guias/filas`
+   (informe + Excel general) y `/consulta-guia` (fila de
+   `trazabilidad_guia.py` → `payload.ot.hora_llegada`). La fila viaja SIEMPRE
+   con la hora ajustada: tablas «H. llegada», chips ⏰ («Llegó HH:MM…»),
+   retraso vs franja de la Trazabilidad y **el juicio de la franja**
+   (`no_cumplio_cita`/segmento «No cumplieron cita» del ácido) — llegadas
+   registradas hasta 2h tras el cierre de franja ahora cumplen.
+3. **Tests**: `test_hora_llegada_descuenta_dos_horas` (nuevo) + fixtures de
+   franja actualizados a horas de registro (15:00 → llegada 13:00).
+   Suite OK (1406). **Deploy: SOLO backend** (el frontend ya renderiza el
+   valor que llegue). ⚠️ Cambia el conteo informativo de «fuera de tiempo»
+   y el segmento ácido «No cumplieron cita» de forma retroactiva.
 
 ---
 
