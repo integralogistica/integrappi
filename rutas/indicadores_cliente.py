@@ -404,13 +404,14 @@ def _franja_efectiva(hora_inicio: Optional[str], hora_fin: Optional[str]) -> Opt
 
 # (2026-12-21) La «Hora Llegada» del informe TMS es la hora en que el conductor
 # REGISTRA la entrega en la app — eso ocurre al TERMINAR la descarga, no cuando
-# el vehículo llegó. Criterio del área: llegada real ≈ registro − 2 horas.
-AJUSTE_HORA_LLEGADA_MIN = 2 * 60
+# el vehículo llegó. Criterio del área: llegada real ≈ registro − 1 hora
+# (2026-12-22: era − 2 horas; el área lo bajó a 1).
+AJUSTE_HORA_LLEGADA_MIN = 1 * 60
 
 
 def _ajustar_hora_llegada(texto: Optional[str]) -> Optional[str]:
-    """'HH:MM' del TMS menos 2 horas (el registro es al finalizar la entrega).
-    Devuelve la hora normalizada 'HH:MM'; un registro anterior a las 02:00
+    """'HH:MM' del TMS menos 1 hora (el registro es al finalizar la entrega).
+    Devuelve la hora normalizada 'HH:MM'; un registro anterior a las 01:00
     queda en '00:00' (el día previo no es afirmable). None ante basura/ausente
     — la fila conserva entonces el valor crudo (solo informativo)."""
     minutos = _minutos_hora(texto)
@@ -769,7 +770,7 @@ def _calcular_ot_filas(filas: list) -> None:
     anuladas_siscore = _mapa_guias_anuladas()
 
     for f in filas:
-        # (2026-12-21) Se descuentan 2 horas a la hora_llegada del TMS (el
+        # (2026-12-21) Se descuenta 1 hora a la hora_llegada del TMS (el
         # conductor registra al TERMINAR la entrega, no al llegar a descargar):
         # tablas, chips, Excel, Trazabilidad y el juicio de la franja («No
         # cumplieron cita») trabajan todos con la hora AJUSTADA. Si no es
@@ -1600,7 +1601,7 @@ def _fila_pendiente(f: dict, hoy: date) -> dict:
 # Regla (en orden, mutuamente excluyente):
 #   - entrega DESPUÉS del día de la cita            → 'no_dia'
 #   - entrega el día de la cita tras el cierre de
-#     franja (`no_cumplio_cita`, hora_llegada −2h)  → 'no_franja'
+#     franja (`no_cumplio_cita`, hora_llegada −1h)  → 'no_franja'
 #   - resto (entrega ANTES de la cita, franja
 #     desconocida o sin hora_llegada)               → 'cumplio'
 # Las novedades justificadas ENTRAN al universo (amparan contra la PROMESA,
@@ -1645,7 +1646,7 @@ def _resumen_citas(filas: list) -> dict:
 
 def _fila_cita(f: dict, hoy: date) -> dict:
     """Fila de la sección `citas` de /pendientes: la entrega con su franja,
-    hora de llegada (ya ajustada −2h) y el veredicto de la cita."""
+    hora de llegada (ya ajustada −1h) y el veredicto de la cita."""
     fila = _fila_pendiente(f, hoy)
     entrega = f.get("fecha_entrega_usada")
     cita = f.get("fecha_cita_usada")

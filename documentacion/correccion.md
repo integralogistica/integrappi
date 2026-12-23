@@ -94,12 +94,38 @@ python descargar_reporte_tms.py 2026-01-01 2026-01-15   # ← ejemplo: continuar
 
 ### Paso 4 — Cierre
 
-- [ ] Anotar aquí la fecha del fix y el rango re-corrido:
-      - Fix confirmado por Siscore el: ______
-      - Rango backfill ejecutado: ______ → ______
-      - Verificado por: ______
-- [ ] (Opcional) Ajustar la nota de `INDICADORES.md` §Bot 001 si el hallazgo
-      cambia algo del contrato de la columna.
+- [x] Anotar aquí la fecha del fix y el rango re-corrido:
+      - Fix confirmado por Siscore el: **2026-12-22** (confirmación del área)
+      - Rango backfill ejecutado: **2026-01-01 → 2026-12-22** (25 trozos de 15 días
+        por fecha de EMISIÓN — el informe filtra por emisión, no por entrega; logs
+        en `AGENTE IA/Bot 001/backfill_hora_llegada_2026.log`)
+      - Verificado por: Claude (2026-12-22)
+
+## ⭐ EJECUTADO 2026-12-22 — resultado real (diverge de lo supuesto arriba)
+
+El fix de Siscore no «corrigió horas malas» en bloque: el reporte post-fix
+**emite `hora_llegada` donde antes no la emitía** y corrige filas puntuales.
+
+- **Horas de valor realmente corregidas: 2.839** (diff contra snapshot previo
+  de las 47.710 existentes). Patrón: mayoría ±1 minuto (ruido de reloj) +
+  ~300 grandes en abr/sep/dic (las del «error»: 15:38→09:15, 14:21→09:26 —
+  guías 801236943 y 801238678 verificadas en la tabla).
+- **Horas NUEVAS (NULL→valor): +81.532** (47.710 → 129.242 filas con hora).
+  El reporte malo no traía hora NINGUNA para may–ago y ene–mar; el histórico
+  completo 2026 ya es juzgable por franja. ⚠️ Esto **no** mueve el % OT
+  ajustado (la franja es informativa ahí — ver `INDICADORES.md` §0-ter), pero
+  sí cambia ácido/citas de forma retroactiva.
+- ⚠️ La caída del % OT **ajustado** por mes tras el backfill NO viene de las
+  horas: el UPSERT pisa los 12 campos de `CAMPOS_ACTUALIZAR` y el reporte
+  corregido también refrescó fecha_entrega/fecha_carga/estado/ciudades de los
+  meses viejos (verificado: ni la franja ni el −1h pueden tocar el ajustado;
+  guías nuevas insertadas: 74, todas dic).
+- 🔧 Trampa operativa descubierta: si queda un CSV viejo **bloqueado** (abierto
+  en Excel) en la carpeta de descarga, `limpiar_previos` no lo borra,
+  `esperar_descarga` matchea al instante y la corrida sube el CSV viejo
+  **sin descargar nada**. El backfill usó carpeta dedicada
+  (`backfill_hora_llegada.py`, valida mtime del CSV) — considerar mover esa
+  guarda al bot si se repite.
 
 ---
 

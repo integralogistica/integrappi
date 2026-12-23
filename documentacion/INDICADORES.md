@@ -118,17 +118,23 @@ vencidas» dejaba el gráfico lleno de destinatarios al 100%.
 
 ---
 
-## 0-ter. Cambios del 2026-12-21 (hora_llegada − 2 horas)
+## 0-ter. Cambios del 2026-12-21 (hora_llegada − 1 hora)
+
+> ⚠️ **(2026-12-22)** El descuento pasó de **− 2 horas** a **− 1 hora** a
+> pedido del área (`AJUSTE_HORA_LLEGADA_MIN = 60`, registro anterior a las
+> **01:00** → tope 00:00). Todo lo demás de esta sección sigue igual; los
+> textos del front (title de «H. llegada» y chip de franja) ya dicen −1 h.
+> Los valores históricos de esta sección reflejan el cambio.
 
 **Motivo (criterio del área):** la columna « Hora Llegada » del informe TMS es
 la hora en que el conductor **REGISTRA la entrega en la app** — eso ocurre al
 **TERMINAR** la descarga, no cuando el vehículo llegó. La llegada real ≈
-registro **− 2 horas**. Pedido desde el portal fresenius-kabi (dashboard y
+registro **− 1 hora**. Pedido desde el portal fresenius-kabi (dashboard y
 `?pestana=trazabilidad`), aplica a TODO el módulo.
 
 1. **`_ajustar_hora_llegada` (backend, `indicadores_cliente.py`)**: parsea la
-   hora y descuenta `AJUSTE_HORA_LLEGADA_MIN = 120`; registro anterior a las
-   02:00 → tope **00:00** (el día previo no es afirmable); basura/ausente →
+   hora y descuenta `AJUSTE_HORA_LLEGADA_MIN = 60`; registro anterior a las
+   01:00 → tope **00:00** (el día previo no es afirmable); basura/ausente →
    None y la fila conserva el crudo (solo informativo, la franja ya lo ignora).
 2. **Punto ÚNICO de aplicación**: al inicio del loop de `_calcular_ot_filas`
    — por ahí pasan `/guias` (dashboard, modales, Excel OT), `/guias/filas`
@@ -137,9 +143,10 @@ registro **− 2 horas**. Pedido desde el portal fresenius-kabi (dashboard y
    con la hora ajustada: tablas «H. llegada», chips ⏰ («Llegó HH:MM…»),
    retraso vs franja de la Trazabilidad y **el juicio de la franja**
    (`no_cumplio_cita`/segmento «No cumplieron cita» del ácido) — llegadas
-   registradas hasta 2h tras el cierre de franja ahora cumplen.
-3. **Tests**: `test_hora_llegada_descuenta_dos_horas` (nuevo) + fixtures de
-   franja actualizados a horas de registro (15:00 → llegada 13:00).
+   registradas hasta 1h tras el cierre de franja ahora cumplen.
+3. **Tests**: `test_hora_llegada_descuenta_una_hora` (renombre 2026-12-22) +
+   fixtures de franja actualizados a horas de registro (15:00 → llegada
+   14:00).
    Suite OK (1406). **Deploy: SOLO backend** (el frontend ya renderiza el
    valor que llegue). ⚠️ Cambia el conteo informativo de «fuera de tiempo»
    y el segmento ácido «No cumplieron cita» de forma retroactiva.
@@ -155,7 +162,7 @@ registro **− 2 horas**. Pedido desde el portal fresenius-kabi (dashboard y
    justificadas ENTRAN — amparan contra la promesa, no contra la ventana de
    cita). Veredicto por fila (`_veredicto_cita`, en orden, excluyentes):
    entrega **después** del día de la cita → `no_dia`; el día de la cita pero
-   tras el cierre de franja (`hora_llegada` −2h, gabela 3h) → `no_franja`;
+   tras el cierre de franja (`hora_llegada` −1h, gabela 3h) → `no_franja`;
    resto (entrega **antes** de la cita también cumple; sin franja u hora se
    juzga solo por día → `degradada`) → `cumplio`. Contadores en el resumen de
    `/guias` (`citas_total`/`citas_cumplen`/`citas_no_cumplen_dia`/
@@ -508,9 +515,15 @@ con `<DashboardCliente clienteId="<id>" />`.
       estar el municipio). ⚠️ No hay re-importación posible: respaldo histórico
       del Excel solo en el historial de git.
   - `GET /{cliente_id}/guias/filas?anio=&mes=&q=&pagina=&limite=&usuario=` — páginas
-    2..N de la tabla (200/pág) y fetch de export (limite 30000, un año Kabi ≈ 29k en
-    ~2 s). Con `q`: **ILIKE parcial** sobre `guia`/`planilla`/`destinatario` en TODO el
+    2..N de la tabla (200/pág) y fetch de export (limite tope `LIMITE_EXPORT`
+    30000; un año Kabi ≈ 29k en ~2 s). Con `q`: **ILIKE parcial** sobre `guia`/`planilla`/`destinatario` en TODO el
     histórico (ignora año/mes; ~2,8 s — si molesta, GIN trgm pendiente).
+    **(2026-12-23) ⚠️ El año Kabi 2026 SUPERÓ el tope (37.408 guías)**: los
+    exports que traían UNA página de 30k se quedaban sin las más viejas (el
+    backend ordena por `fecha_emision` DESC → el Excel del año entero arrancaba
+    en marzo). FIX front: `obtenerFilasGuiasTodas` pagina /guias/filas (30k por
+    página, tope 20) hasta `paginacion.total` y lo usan los DOS exports (OT e
+    informe), el detalle del día y el modal de destinatario. Dep SOLO frontend.
   - `GET /{cliente_id}/pendientes?anio=&mes=&grupo=&usuario=&destinatario=&tipo_servicio=`
     (**2026-11-10**) — guías EN CURSO del cliente para la pestaña Operación del portal:
     los segmentos «Pendientes»/«Pendientes vencidas» del OT. **Respeta los MISMOS
@@ -849,6 +862,11 @@ profesional — Guía · F. Emisión · F. Entrega · F. Promesa · Origen Prome
 0 = justo, positivo = retraso) · Días Hábiles · **«Cumplió»** (SÍ/NO; «NO
 (justificada)» si la novedad la rescata) · Estado · Resultado (segmento) ·
 Novedad TMS + contexto y, al final, la justificación si la guía la tiene.
+**(2026-12-23) En TODOS los Excel, el valor `TARIFA` de «Origen Promesa» se
+rotula «LEAD TIME»** (`origenPromesaTxt` sobre `filaGuiaAExport` — heredan los
+3 exports del OT y el informe general; a pedido del área: los días de la tabla
+de tiempos son el lead time del destino, no «tarifa». `CITA`/`FALLBACK` no
+cambian. Dep SOLO frontend).
 («F. Conteo
 OT» de `filaGuiaAExport` se corrigió a fecha de EMISIÓN — el bucket del gráfico;
 decía entrega, stale desde 2026-10-29.)

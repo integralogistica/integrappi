@@ -295,8 +295,9 @@ class FranjaCitaOTTests(unittest.TestCase):
         entrega del MISMO día de la cita CUMPLE aunque llegue después del
         cierre de la franja — la marca `no_cumplio_cita` queda informativa
         (chips/columnas/Excel) y NO baja el % ni crea segmento.
-        (2026-12-21) hora_llegada viaja con el descuento de 2h ya aplicado:
-        registro 15:00 → llegada 13:00, tras el cierre 12:00."""
+        (2026-12-21) hora_llegada viaja con el descuento de 1h ya aplicado
+        (2026-12-22: era 2h): registro 15:00 → llegada 14:00, tras el
+        cierre 12:00."""
         fila = self._calcular(
             _fila_ot(fecha_entrega="2026-11-10", hora_llegada="15:00"),
             manuales=self._cita("2026-11-10"),
@@ -327,10 +328,10 @@ class FranjaCitaOTTests(unittest.TestCase):
         """Franja 07:00 a 07:00 (sin sentido operativo) → efectiva 07:00 a
         10:00 (gabela): entrega 09:30 ni siquiera se marca; 13:00 CUMPLE por
         día pero lleva la marca informativa. La franja viaja en la fila YA con
-        la gabela aplicada. (2026-12-21) horas ya descontadas 2h: registro
-        11:30 → llegada 09:30; registro 15:00 → llegada 13:00."""
+        la gabela aplicada. (2026-12-22) horas ya descontadas 1h: registro
+        10:30 → llegada 09:30; registro 15:00 → llegada 14:00."""
         fila_ok = self._calcular(
-            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="11:30"),
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="10:30"),
             manuales=self._cita("2026-11-10", "07:00", "07:00"),
         )
         self.assertEqual(fila_ok["ot"], 1)
@@ -362,27 +363,27 @@ class FranjaCitaOTTests(unittest.TestCase):
         self.assertEqual(fila["ot"], 1)
         self.assertFalse(fila["no_cumplio_cita"])
 
-    def test_hora_llegada_descuenta_dos_horas(self):
+    def test_hora_llegada_descuenta_una_hora(self):
         """(2026-12-21) La «Hora Llegada» del TMS es el registro del conductor
-        al TERMINAR la entrega: la fila viaja con llegada = registro − 2h en
+        al TERMINAR la entrega: la fila viaja con llegada = registro − 1h en
         TODA salida (tablas, chips, Excel, Trazabilidad) y el juicio de franja
-        usa la hora AJUSTADA."""
-        # registro 14:20 → llegada 12:20, tras el cierre 12:00 → marca
+        usa la hora AJUSTADA. (2026-12-22: eran − 2h; el área lo bajó a 1.)"""
+        # registro 14:20 → llegada 13:20, tras el cierre 12:00 → marca
         fila = self._calcular(
             _fila_ot(fecha_entrega="2026-11-10", hora_llegada="14:20"),
             manuales=self._cita("2026-11-10"),
         )
-        self.assertEqual(fila["hora_llegada"], "12:20")
+        self.assertEqual(fila["hora_llegada"], "13:20")
         self.assertTrue(fila["no_cumplio_cita"])
-        # registro 13:00 → llegada 11:00, DENTRO de la franja → sin marca
+        # registro 12:30 → llegada 11:30, DENTRO de la franja → sin marca
         fila_temprano = self._calcular(
-            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="13:00"),
+            _fila_ot(fecha_entrega="2026-11-10", hora_llegada="12:30"),
             manuales=self._cita("2026-11-10"),
         )
-        self.assertEqual(fila_temprano["hora_llegada"], "11:00")
+        self.assertEqual(fila_temprano["hora_llegada"], "11:30")
         self.assertFalse(fila_temprano["no_cumplio_cita"])
-        # registro anterior a las 02:00 → tope 00:00 (día previo no afirmable)
-        self.assertEqual(indicadores_cliente._ajustar_hora_llegada("01:30"), "00:00")
+        # registro anterior a las 01:00 → tope 00:00 (día previo no afirmable)
+        self.assertEqual(indicadores_cliente._ajustar_hora_llegada("00:30"), "00:00")
         # basura → None (la fila conserva el crudo, solo informativo)
         self.assertIsNone(indicadores_cliente._ajustar_hora_llegada("BOGOTA"))
 
