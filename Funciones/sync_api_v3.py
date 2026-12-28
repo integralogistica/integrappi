@@ -16,6 +16,7 @@ from rutas.pedidos_v3 import (
     _mapear_campos_siscore,
 )
 from rutas.pacientes_medical_care import ejecutar_cruce_automatico
+from Funciones.v3_pg import guardar_v3_en_postgres
 from Funciones.whatsapp_utils_integra import enviar_template_sync
 
 logger = logging.getLogger(__name__)
@@ -507,6 +508,7 @@ async def _ejecutar_sync_v3_interno() -> dict:
     exitosos = 0
     filtrados = 0
     total = 0
+    resultado_postgres = {'ok': False, 'error': 'sin lote'}
 
     try:
         # Paso 1: Calcular rango de fechas
@@ -571,6 +573,15 @@ async def _ejecutar_sync_v3_interno() -> dict:
                 errores.append(f"Error en MongoDB: {e}")
                 exitosos = 0
 
+            # (2026-12-28) Espejo acumulado en PostgreSQL (Ejecución V3):
+            # tolerante a fallos — si PG falla solo queda warning en log.
+            resultado_postgres = guardar_v3_en_postgres(operaciones, 'sync_api', 'sync')
+            if resultado_postgres.get('ok'):
+                logger.info(
+                    f"[sync_v3] Espejo PG: carga {resultado_postgres['id_carga']} "
+                    f"({resultado_postgres['insertados']} pedidos)"
+                )
+
     except Exception as e:
         error_msg = f"Error en sync V3: {str(e)}"
         logger.error(f"[sync_v3] {error_msg}")
@@ -587,6 +598,7 @@ async def _ejecutar_sync_v3_interno() -> dict:
         'total': total,
         'timestamp': timestamp,
         'segundos': segundos,
+        'postgres': resultado_postgres,
     }
 
     # Tras un sync exitoso, recalcular el cruce pacientes <-> V3 automÃ¡ticamente

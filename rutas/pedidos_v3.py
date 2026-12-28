@@ -12,6 +12,7 @@ import os
 from datetime import datetime, timedelta, date
 from typing import List, Optional
 from bd.bd_cliente import bd_cliente
+from Funciones.v3_pg import guardar_v3_en_postgres
 from Funciones.normalizacion_medical_care import (
     fx_normalizar_paciente,
     fx_normalizar_direccion,
@@ -586,13 +587,17 @@ async def cargar_pedidos_masivo_stream(
             
             # Insertar documentos en MongoDB
             yield f"data: {json.dumps({'stage': 'saving', 'progress': 100, 'message': 'Guardando en base de datos...'}, ensure_ascii=False)}\n\n"
-            
+
+            # (2026-12-28) Espejo acumulado en PostgreSQL (Ejecución V3):
+            # tolerante a fallos — si PG falla solo queda warning en log.
+            resultado_postgres = guardar_v3_en_postgres(documentos_a_insertar, usuario, 'excel')
+
             if documentos_a_insertar:
                 coleccion.insert_many(documentos_a_insertar)
-            
+
             tiempo_fin = time.time()
             tiempo_segundos = round(tiempo_fin - tiempo_inicio, 2)
-            
+
             # Enviar resultado final
             resultado = {
                 'stage': 'complete',
@@ -602,7 +607,8 @@ async def cargar_pedidos_masivo_stream(
                 'registros_exitosos': registros_exitosos,
                 'registros_filtrados': registros_filtrados,
                 'registros_con_errores': len(errores),
-                'errores': errores[:50] if errores else []
+                'errores': errores[:50] if errores else [],
+                'postgres': resultado_postgres
             }
             yield f"data: {json.dumps(resultado, ensure_ascii=False)}\n\n"
             
@@ -734,6 +740,10 @@ async def cargar_pedidos_desde_api_stream(
             # Paso 6: Insertar en MongoDB
             yield f"data: {json.dumps({'stage': 'saving', 'progress': 95, 'message': f'Guardando {registros_insertados} registros en base de datos...'}, ensure_ascii=False)}\n\n"
 
+            # (2026-12-28) Espejo acumulado en PostgreSQL (Ejecución V3):
+            # tolerante a fallos — si PG falla solo queda warning en log.
+            resultado_postgres = guardar_v3_en_postgres(documentos_a_insertar, usuario, 'api')
+
             if documentos_a_insertar:
                 coleccion.insert_many(documentos_a_insertar)
                 logger.info(f"Insertados {registros_insertados} registros exitosamente")
@@ -752,7 +762,8 @@ async def cargar_pedidos_desde_api_stream(
                 'registros_insertados': registros_insertados,
                 'registros_filtrados': registros_filtrados,
                 'registros_con_errores': len(errores),
-                'errores': errores[:50] if errores else []
+                'errores': errores[:50] if errores else [],
+                'postgres': resultado_postgres
             }
             yield f"data: {json.dumps(resultado, ensure_ascii=False)}\n\n"
 

@@ -159,6 +159,47 @@ ON CONFLICT (cedi, mes) DO NOTHING;
 -- (decisión del usuario: mover = nueva intención). NULL = el día de la propia
 -- fecha (filas de semilla/autoasignación, que no vienen del generador).
 ALTER TABLE fmc.programacion_entregas ADD COLUMN IF NOT EXISTS dia_ancla INT;
+
+-- (2026-12-28) Ejecución V3: ACUMULADO de cargas de pedidos V3 (fuente Mongo
+-- colección `v3`). Cada sync/carga manual = un lote en v3_cargas + sus pedidos
+-- en v3_pedidos (histórico auditable; SIN unique de codigo_pedido a propósito).
+-- Los estados de comparación contra la planeación NO se guardan: se calculan
+-- en cada consulta (la planeación cambia por drag & drop en /fmc/planeacion).
+CREATE TABLE IF NOT EXISTS fmc.v3_cargas (
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    fecha_carga    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    usuario        VARCHAR(60) NOT NULL DEFAULT '',
+    origen         VARCHAR(10) NOT NULL,             -- sync | api | excel
+    total_pedidos  INT NOT NULL DEFAULT 0,
+    mes_referencia CHAR(7)   NOT NULL DEFAULT '',    -- 'YYYY-MM' mayor fecha_preferente (informativo)
+    nota           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_fmc_v3_cargas_fecha ON fmc.v3_cargas (fecha_carga DESC);
+
+CREATE TABLE IF NOT EXISTS fmc.v3_pedidos (
+    id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id_carga          BIGINT NOT NULL REFERENCES fmc.v3_cargas(id) ON DELETE CASCADE,
+    codigo_pedido     VARCHAR(40)  NOT NULL DEFAULT '',
+    cliente_destino   TEXT NOT NULL DEFAULT '',
+    direccion_destino TEXT NOT NULL DEFAULT '',
+    divipola          VARCHAR(10)  NOT NULL DEFAULT '',
+    fecha_pedido      DATE,
+    fecha_preferente  DATE,                          -- convertida de DD/MM/YYYY del TMS
+    fecha_entrega     DATE,
+    estado_pedido     VARCHAR(40)  NOT NULL DEFAULT '',
+    piezas            INT,
+    peso_real         NUMERIC(12,3),
+    bodega_origen     VARCHAR(30)  NOT NULL DEFAULT '',
+    municipio_destino VARCHAR(120) NOT NULL DEFAULT '',
+    ruta_v3           VARCHAR(60)  NOT NULL DEFAULT '',  -- ruta del TMS (informativa; la comparación usa fmc.divipolas.ruta)
+    planilla          VARCHAR(60)  NOT NULL DEFAULT '',
+    usuario_carga     VARCHAR(60)  NOT NULL DEFAULT '',
+    fecha_carga       TIMESTAMPTZ  NOT NULL DEFAULT now()  -- denormalizada de v3_cargas para filtros baratos
+);
+CREATE INDEX IF NOT EXISTS idx_fmc_v3_pedidos_preferente ON fmc.v3_pedidos (fecha_preferente);
+CREATE INDEX IF NOT EXISTS idx_fmc_v3_pedidos_divipola   ON fmc.v3_pedidos (divipola);
+CREATE INDEX IF NOT EXISTS idx_fmc_v3_pedidos_codigo     ON fmc.v3_pedidos (codigo_pedido);
+CREATE INDEX IF NOT EXISTS idx_fmc_v3_pedidos_carga      ON fmc.v3_pedidos (id_carga);
 """
 
 

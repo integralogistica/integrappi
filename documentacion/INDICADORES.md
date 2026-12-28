@@ -150,6 +150,33 @@ registro **− 1 hora**. Pedido desde el portal fresenius-kabi (dashboard y
    Suite OK (1406). **Deploy: SOLO backend** (el frontend ya renderiza el
    valor que llegue). ⚠️ Cambia el conteo informativo de «fuera de tiempo»
    y el segmento ácido «No cumplieron cita» de forma retroactiva.
+4. **(2026-12-28) Las correcciones de fecha/hora del TMS ahora SÍ llegan a
+   PG**: la operación corrige `fecha_entrega`/`hora_llegada` de una guía YA
+   entregada en el TMS, pero el informe la reporta en su fecha de **emisión**
+   — el Bot 001 solo re-descargaba rangos con guías PENDIENTES
+   (`estado NOT IN ('ENTREGADO')`), así que un rango todo entregado no se
+   volvía a bajar y la fila quedaba congelada en el snapshot de la última
+   descarga (el upsert nunca filtró por estado: el problema era solo qué
+   rangos se descargaban). Fix en el bot: `DIAS_REVERIFICAR_ENTREGADAS = 30`
+   — cada corrida de las 3 AM re-descarga también los rangos de las guías
+   ENTREGADAS cuya `fecha_entrega` caiga en los últimos 30 días (o ENTREGADO
+   sin fecha_entrega). Dry-run 2026-12-28: 10.408 entregadas recientes
+   entran al re-scan; hoy el costo extra es CERO (los pendientes ya anclaban
+   la cadena hasta sep-2026); piso futuro ~5-6 trozos/noche. Correcciones
+   más viejas que 30 días: corrida manual
+   `python descargar_reporte_tms.py AAAA-MM-DD AAAA-MM-DD` (sí pisa
+   entregadas). ⚠️ Esto puede cambiar `fecha_entrega`/`hora_llegada`
+   retroactivamente → el % OT y el segmento ácido «No cumplieron cita» de
+   los últimos 30 días se mueven solos tras una corrección del TMS.
+   **Deploy: repo de GitHub Actions `integralogistica/agentes`** (no el
+   backend).
+5. **(2026-12-28) Doble fuente de horas en la Trazabilidad** (caso 801235940):
+   el bloque «Cumplimiento de entrega» muestra `fecha_entrega` +
+   `hora_llegada` **del informe TMS con el −1 h** (18:03:59 → 17:03), mientras
+   la línea de tiempo de abajo son los `Movimientos` del **WS de Siscore en
+   vivo** (`FecMov`) — dos sistemas que pueden divergir (registro del
+   conductor vs evento de Siscore). No es bug del portal: arriba = informe
+   con descuento, abajo = eventos crudos del WS.
 
 ---
 
