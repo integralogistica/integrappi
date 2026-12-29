@@ -54,6 +54,15 @@ PERFILES_LECTURA = {"ADMIN", "OPERATIVO", "CONTROL", "COORDINADOR", "ANALISTA"}
 
 _REGEX_MES = re.compile(r"^(\d{4})-(\d{2})$")
 
+# (2026-12-29, regla del usuario) Rutas que salen VARIAS veces al mes y es
+# normal (URBANO* y RE-*): se juzgan SOLO por coincidencia con las fechas
+# planeadas — el Δ días (medida de retraso) no aplica, va null. Las demás
+# rutas sí se miden contra la fecha planeada más cercana.
+def _sin_medicion(ruta: str) -> bool:
+    r = (ruta or "").upper()
+    return "URBANO" in r or r.startswith("RE")
+
+
 # ── Utilidades de mes ────────────────────────────────────────────────────────
 
 
@@ -179,10 +188,10 @@ def _clasificar(pedido: dict, fechas_por_ruta: dict, divipolas: dict, hoy: date)
     cercana = min(mes_fechas, key=lambda f: (abs((f - fp).days), f > fp))
     pedido["estado"] = "FUERA_DE_RUTA_LOGICA"
     pedido["fecha_planeada_cercana"] = cercana
-    # (2026-12-28, regla del usuario) Las rutas URBANAS salen VARIAS veces al
+    # (2026-12-28/29, regla del usuario) URBANO* y RE-* salen VARIAS veces al
     # mes y es normal: se juzgan SOLO por coincidencia con las fechas
     # planeadas — el Δ días (medida de retraso) no aplica, va null.
-    if "URBANO" in info["ruta"]:
+    if _sin_medicion(info["ruta"]):
         pedido["delta_dias"] = None
     else:
         pedido["delta_dias"] = (fp - cercana).days
@@ -570,3 +579,138 @@ def _kpi_vacio() -> dict:
     kpi.update({e: 0 for e in _ENTREGAS})  # siempre presentes aunque vayan en 0
     kpi.update({"total": 0, "pct_en_ruta": 0.0, "pct_entregado": 0.0})
     return kpi
+
+# ── Exportación a Excel (2026-12-29) ─────────────────────────────────────────
+
+_ETIQUETAS_ESTADO = {
+    "EN_RUTA": "En ruta", "FUERA_DE_RUTA_LOGICA": "Fuera de ruta",
+    "SIN_RUTA_MAPEADA": "Sin ruta mapeada", "SIN_PLANEACION": "Sin planeación",
+    "SIN_FECHA_PREFERENTE": "Sin f. preferente",
+}
+_ETIQUETAS_ENTREGA = {
+    "ENTREGADO_A_TIEMPO": "Entregado", "ENTREGADO_TARDE": "Tarde",
+    "VENCIDO_SIN_ENTREGAR": "Vencido", "EN_TIEMPO": "En tiempo", "SIN_FECHA": "Sin fecha",
+}
+_CODIGO_A_CEDI_EX = {"CO04": "BARRANQUILLA", "CO05": "CALI", "CO06": "BUCARAMANGA",
+                     "CO07": "FUNZA", "CO09": "MEDELLIN"}
+
+
+@router.get("/exportar-excel")
+async def exportar_excel(
+    usuario: str = Query(""),
+    mes: str = Query("", description="AAAA-MM (vacío = mes actual Bogotá)"),
+    id_carga: int = Query(0),
+    cedi: str = Query(""),
+    ruta: str = Query(""),
+    estado: str = Query(""),
+    tipo_ruta: str = Query(""),
+    entrega: str = Query(""),
+    q: str = Query(""),
+):
+    """Excel con el DETALLE clasificado de los pedidos V3, respetando los
+    MISMOS filtros de la tabla (sin paginación: exporta todo el subconjunto)."""
+    _asegurar_schema_fmc()
+    info = _resolver_usuario(usuario)
+    _requiere(info, PERFILES_LECTURA, "exportar la ejecución V3")
+
+    mes_inicio = _parsear_mes(mes) if mes else _hoy_colombia().date().replace(day=1)
+    mes_hasta = _mes_siguiente(mes_inicio)
+    hoy = _hoy_colombia().date()
+    cedi_f = (cedi or "").strip().upper()
+    ruta_f = (ruta or "").strip().upper()
+    estado_f = (estado or "").strip().upper()
+    tipo_ruta_f = (tipo_ruta or "").strip().upper()
+    entrega_f = (entrega or "").strip().upper()
+    q_f = (q or "").strip().lower()
+
+    with _conexion() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            carga_id = id_carga or _carga_por_defecto(cur, mes_inicio)
+            if not carga_id:
+                raise HTTPException(status_code=404, detail="No hay cargas V3 para el mes solicitado")
+            fechas_por_ruta, divipolas = _contexto_comparacion(cur, mes_inicio)
+            cur.execute(
+                """
+                SELECT p.* FROM fmc.v3_pedidos p
+                WHERE p.id_carga = %s
+                  AND p.fecha_preferente >= %s AND p.fecha_preferente < %s
+                ORDER BY p.fecha_preferente, p.codigo_pedido;
+                """,
+                (carga_id, mes_inicio, mes_hasta),
+            )
+            pedidos = [_clasificar(dict(f), fechas_por_ruta, divipolas, hoy) for f in cur.fetchall()]
+            carga = _leer_carga(cur, carga_id)
+
+    pedidos = _filtrar_pedidos(pedidos, cedi_f, ruta_f, estado_f, tipo_ruta_f, q_f, entrega_f)
+    if not pedidos:
+        raise HTTPException(status_code=404, detail="No hay pedidos para los filtros seleccionados")
+
+    # ── Generar el Excel (patrón _generar_excel_pedidos_v3) ──
+    import io
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from fastapi.responses import StreamingResponse
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Ejecución V3"
+
+    header_fill = PatternFill("solid", fgColor="004D40")
+    header_font = Font(bold=True, color="FFFFFF", size=10)
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    thin = Border(left=Side(style="thin", color="BDBDBD"), right=Side(style="thin", color="BDBDBD"),
+                  top=Side(style="thin", color="BDBDBD"), bottom=Side(style="thin", color="BDBDBD"))
+
+    columnas = ["Código Pedido", "Cliente", "Ciudad", "Divipola", "Ruta (planeación)", "Ruta TMS",
+                "CEDI", "F. Ruta", "F. Preferente", "Δ días", "Estado", "Entrega", "Días entrega",
+                "Piezas", "Peso Real", "Estado TMS", "Planilla", "F. Entrega"]
+
+    ws["A1"] = (f"Ejecución V3 — {mes_inicio.strftime('%Y-%m')} · carga #{carga_id} "
+                f"({carga['fecha_carga'].strftime('%d/%m/%Y %H:%M')} · {carga['origen']}) · "
+                f"generado {hoy.strftime('%d/%m/%Y')}")
+    ws["A1"].font = Font(bold=True, size=12, color="004D40")
+    ws.merge_cells(f"A1:{openpyxl.utils.get_column_letter(len(columnas))}1")
+
+    for col, titulo in enumerate(columnas, 1):
+        c = ws.cell(row=2, column=col, value=titulo)
+        c.fill, c.font, c.alignment, c.border = header_fill, header_font, center, thin
+
+    def _fecha(v):
+        return v.strftime("%d/%m/%Y") if v else ""
+
+    for fila, p in enumerate(pedidos, start=3):
+        valores = [
+            p.get("codigo_pedido", ""), p.get("cliente_destino", ""),
+            p.get("municipio_destino", ""), p.get("divipola", ""),
+            p.get("ruta", ""), p.get("ruta_v3", ""),
+            _CODIGO_A_CEDI_EX.get((p.get("cedi") or "").upper(), p.get("cedi") or "SIN CEDI"),
+            _fecha(p.get("fecha_planeada_cercana")), _fecha(p.get("fecha_preferente")),
+            p.get("delta_dias") if p.get("delta_dias") is not None else "",
+            _ETIQUETAS_ESTADO.get(p["estado"], p["estado"]),
+            _ETIQUETAS_ENTREGA.get(p["entrega"], p["entrega"]),
+            p.get("dias_entrega") if p.get("dias_entrega") is not None else "",
+            p.get("piezas") if p.get("piezas") is not None else "",
+            float(p["peso_real"]) if p.get("peso_real") is not None else "",
+            p.get("estado_pedido", ""), p.get("planilla", ""),
+            _fecha(p.get("fecha_entrega")),
+        ]
+        for col, v in enumerate(valores, 1):
+            c = ws.cell(row=fila, column=col, value=v)
+            c.border = thin
+            c.alignment = left if col in (2, 3) else center
+
+    anchos = {"A": 15, "B": 35, "C": 22, "D": 11, "E": 18, "F": 12, "G": 14, "H": 12,
+              "I": 13, "J": 8, "K": 15, "L": 12, "M": 12, "N": 8, "O": 11, "P": 18, "Q": 12, "R": 13}
+    for col, ancho in anchos.items():
+        ws.column_dimensions[col].width = ancho
+    ws.freeze_panes = "A3"
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    nombre = f"ejecucion_v3_{mes_inicio.strftime('%Y%m')}_{hoy.strftime('%Y%m%d_%H%M')}.xlsx"
+    return StreamingResponse(
+        io.BytesIO(buffer.getvalue()),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )

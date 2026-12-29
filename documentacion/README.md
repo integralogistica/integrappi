@@ -1125,6 +1125,32 @@ Unificados al look del portal Mis Indicadores en **~25 archivos**: componentes c
 
 ---
 
+### 28 Diciembre 2026 — Nuevo submódulo: Ejecución V3 (`/FmcEjecucionV3`)
+
+Pedidos V3 del TMS/Siscore comparados contra la **planeación de entregas FMC por ruta** + análisis de cumplimiento de entrega. Vive en el grupo FMC del hub (/Modulos → PROGRAMACIÓN → FMC, hijo `fmc_ejecucion_v3`), solo equipo Integra (sin CLIENTE_FMC).
+
+#### Espejo PostgreSQL acumulado de la colección Mongo `v3`
+- **Tablas nuevas en schema `fmc`** (DDL idempotente anexado a `_DDL_FMC`): `v3_cargas` (un lote por carga: fecha, usuario, origen sync|api|excel, total, mes_referencia) + `fmc.v3_pedidos` (ACUMULADO, un registro por pedido por carga, sin UNIQUE de codigo_pedido). Los estados calculados NO se guardan: se calculan en cada consulta contra la planeación vigente.
+- **Hook compartido** `Funciones/v3_pg.py::guardar_v3_en_postgres` — tolerante a fallos (PG caído → warning, el flujo Mongo NO se rompe). Llamado desde el sync automático (`sync_api_v3.py`) y los 2 streams de carga manual de `rutas/pedidos_v3.py`. **Mongo queda intacto** (el cruce viejo de pacientes_medical_care sigue dependiendo de él).
+- **Divipola de 7 dígitos → zfill(8) al guardar** (regla del usuario: el TMS trae 5250000 por 05250000; rescató 38 pedidos que quedaban SIN_RUTA_MAPEADA, casi todos Antioquia/Atlántico).
+- ⚠️ El histórico en PG nace en dic-2026; meses anteriores solo existen en Mongo `v3_historico`. El dashboard navega meses con el selector y resuelve la última carga con pedidos del mes.
+
+#### Dos dimensiones por pedido (`rutas/fmc_ejecucion_v3.py`, `/fmc/ejecucion-v3/{cargas,pedidos,resumen}`)
+1. **Estado vs planeación por ruta**: `divipola → fmc.divipolas.ruta → fechas de fmc.programacion_entregas` (mes calendario del pedido). `EN_RUTA` (coincide con alguna fecha planeada) · `FUERA_DE_RUTA_LOGICA` (Δ días con signo vs la más cercana; empate → anterior) · `SIN_RUTA_MAPEADA` · `SIN_PLANEACION` · `SIN_FECHA_PREFERENTE`. **Regla URBANO**: rutas con «URBANO» se juzgan SOLO por coincidencia (salen varias veces/mes y es normal) — Δ null, no entran a distribucion_delta ni delta_promedio.
+2. **Entrega vs el tiempo** (según `fecha_entrega` del TMS): `ENTREGADO_A_TIEMPO` · `ENTREGADO_TARDE` (días de atraso) · `VENCIDO_SIN_ENTREGAR` (preferente pasada sin entrega, días de vencido) · `EN_TIEMPO` (días restantes). Se recalcula contra «hoy» en cada consulta.
+
+#### Dashboard (`FmcEjecucionV3P`, prefijo EV3-)
+- Filtros: mes · tipo de ruta (Urbano/Otras, **en cascada** con ruta y CEDI) · CEDI · ruta · estado · entrega · búsqueda (código/cliente/divipola). **Todos afectan tabla, KPIs y gráficos**. Migas de filtro removibles (patrón chips de DashboardCliente) + «Limpiar filtros».
+- KPI cards (total, % en ruta, % fuera, sin ruta %, sin planeación, % entregados con tarde, vencidos con en-tiempo), gráficos recharts (estados por CEDI apiladas con **leyendas-filtro clicables**, Δ días, serie diaria con entregados/vencidos), top rutas fuera, tabla paginada con F. Preferente/Entrega/Planeada, Δ, badges de estado y entrega.
+- **Botón «Actualizar V3»** en la página: corre el mismo SSE de carga desde Siscore de GestionPedidosV3 (5-7 min) y al terminar deja el lote en PG y recarga el dashboard solo.
+- CEDIs por nombre (CO07→FUNZA, helper compartido de FmcPlaneacionP).
+
+**Deploy backend PRIMERO** (DDL + hooks + router), luego frontend. Detalle técnico en `integrappi/README.md` y `integrapp-next/README.md` (2026-12-28).
+
+**29 Diciembre 2026**: rutas **RE-\*** se suman a la regla URBANO (multi-salida: solo coincidencia, sin Δ — helper `_sin_medicion`); nueva columna **Ciudad** (municipio del TMS); orden de fechas en tabla/Excel: **F. Ruta → F. Preferente → … → F. Entrega (última)**; **export Excel** del detalle con los filtros vigentes (`GET /exportar-excel`, botón verde «Excel» junto a Actualizar V3). Además el **sync V3 pasó a cada 4 horas** (00/04/08/12/16/20, config en `config_v3`).
+
+---
+
 ### 17 Diciembre 2026 — Planeación FMC: ronda de UX (gráfico ampliado, día ampliado, skeleton)
 
 Detalle técnico en `integrapp-next/README.md` (secciones 2026-12-17). **Deploy SOLO frontend**:
