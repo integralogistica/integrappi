@@ -50,6 +50,7 @@ from bd.bd_postgres import (
     guia_tms_placa,
     guias_placa_dia,
     buscar_destinatarios_cliente,
+    anios_guias_cliente,
 )
 
 import time as _time
@@ -327,6 +328,24 @@ def get_cajas_cliente(
 # ── Informe de guías TMS ─────────────────────────────────────────────────────
 # (2026-10-29) PostgreSQL puro: la lógica del informe vive más abajo, en el
 # bloque "Informe de guías PostgreSQL puro" (helpers OT + /guias + /guias/filas).
+
+
+@router.get("/{cliente_id}/anios")
+def get_anios_cliente(
+    cliente_id: str,
+    usuario: Optional[str] = Query(None, description="Opcional: valida asignación si el consultante es perfil CLIENTE"),
+):
+    """(2026-12-30) Años con guías del cliente en el informe TMS — para el
+    DEFAULT del filtro Año del portal externo: el año actual solo si ya tiene
+    guías; si no, el último año con datos (el 1-enero el dashboard abre con el
+    año anterior, no vacío) y el dropdown ofrece TODO el histórico en vez de
+    solo [año-1, año actual]."""
+    cliente = CLIENTES.get(cliente_id)
+    if not cliente:
+        raise HTTPException(status_code=404, detail=f"Cliente no registrado: {cliente_id}")
+    if usuario:
+        _verificar_acceso_cliente(usuario, cliente_id, cliente)
+    return {"success": True, "data": {"anios": anios_guias_cliente(cliente["pg_nombres"])}}
 
 # Estados reales de informe_guias_tms (verificados 2026-08-20): ENTREGADO,
 # PENDIENTE, "En distribucion", "CON NOVEDAD", "Transito Nacional" + basura

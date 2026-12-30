@@ -236,6 +236,22 @@ registro **− 1 hora**. Pedido desde el portal fresenius-kabi (dashboard y
    (con backend viejo la fila no trae `amparada_novedad` y el chip no sale).
    Tests: +5 en `test_ot_pendientes.py` (ResumenCitasTests 3 +
    FilaCitaHelperTests 2).
+4. **Año por DEFECTO del portal externo = año actual SOLO si ya tiene guías**
+   (pedido 2026-12-30, pensando en el vuelco a 2027: el 1-enero el portal no
+   debe abrir vacío). Nuevo endpoint liviano **`GET /{cliente_id}/anios`**
+   (`anios_guias_cliente` en bd_postgres: `DISTINCT EXTRACT(YEAR FROM
+   fecha_emision)` — ⚠️ la columna es DATE; index-only sobre
+   idx_guias_cliente_fecha, ~1,8 s frío) → el dashboard externo hace un
+   PREFLIGHT antes de su primer `/guias` (gate `aniosResueltos`, effect propio
+   de [clienteId] para no pisar los filtros del usuario): default = año
+   actual si está en la lista, si no **el último año con datos** — el 1-ene-2027
+   abre con 2026 y salta a 2027 solo cuando la primera guía del año llegue al
+   TMS (se mantiene solo año tras año). El dropdown de años pasa de
+   `[año-1, año actual]` a TODO el histórico con guías (en 2028 el 2026
+   desaparecía del filtro). «Limpiar filtros» usa el mismo criterio. Fallback
+   si el endpoint falla/backend viejo: `[año-1, año actual]` y default = año
+   actual (como antes). El dashboard INTERNO no se gatea (sigue con año
+   actual; sus años vienen de /cajas). **Dep backend PRIMERO.**
 
 ## 0-quater. Cambios del 2026-12-21 (tarde — card «Cumplimiento de citas» + tablas de detalle)
 

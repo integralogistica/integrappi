@@ -286,6 +286,34 @@ def guias_minimas_cliente(nombres: list, anios: list, meses: list):
         raise  # sin fuente Mongo a la que degradar: que el endpoint responda 503
 
 
+def anios_guias_cliente(nombres: list) -> list:
+    """(2026-12-30) Años con guías del cliente en el informe TMS. Para el
+    DEFAULT del filtro Año del portal externo: el año actual solo si ya tiene
+    guías — si no, el último año con datos (el 1-enero no debe abrir un
+    dashboard vacío). Barato: index-only sobre idx_guias_cliente_fecha."""
+    _asegurar_indice_cliente_fecha()
+    try:
+        with _conexion() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT DISTINCT EXTRACT(YEAR FROM fecha_emision)::int AS anio
+                    FROM informe_guias_tms
+                    WHERE nombre_cliente = ANY(%s) AND fecha_emision IS NOT NULL;
+                    """,
+                    (list(nombres),),
+                )
+                out = []
+                for (anio,) in cur.fetchall():
+                    # Basura del TMS ('0000-00-00'…) queda fuera del rango sano.
+                    if anio is not None and 2000 < anio < 2100:
+                        out.append(int(anio))
+                return sorted(out)
+    except Exception:
+        logger.exception("[bd_postgres] Error en anios_guias_cliente")
+        return []  # degradación: el frontend cae a [año-1, año actual]
+
+
 def guia_tms_placa(guia: str):
     """(2026-10-30) Placa, ciudad destino, fechas y estado del TMS de UNA guía
     en ``informe_guias_tms`` — para la consulta de guía del portal de clientes
