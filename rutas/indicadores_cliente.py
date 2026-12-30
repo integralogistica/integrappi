@@ -1604,8 +1604,12 @@ def _fila_pendiente(f: dict, hoy: date) -> dict:
 #     franja (`no_cumplio_cita`, hora_llegada −1h)  → 'no_franja'
 #   - resto (entrega ANTES de la cita, franja
 #     desconocida o sin hora_llegada)               → 'cumplio'
-# Las novedades justificadas ENTRAN al universo (amparan contra la PROMESA,
-# no contra la ventana de cita). Sin cita ni entrega evaluable → None.
+# (2026-12-30, criterio del área) Las guías con novedad justificada (reporte
+# Siscore o manual de /NovedadesOT — mismo universo del segmento «Cumplido
+# con novedad» del OT) AMPARAN TAMBIÉN LA CITA: cuentan como cumplidas en el
+# % de cumplimiento de citas aunque hayan entregado fuera del día/franja
+# (`_cita_amparada`; el veredicto crudo viaja en la fila para la tabla).
+# Sin cita ni entrega evaluable → None.
 def _veredicto_cita(f: dict) -> Optional[str]:
     entrega = f.get("fecha_entrega_usada")
     cita = f.get("fecha_cita_usada")
@@ -1618,18 +1622,31 @@ def _veredicto_cita(f: dict) -> Optional[str]:
     return "cumplio"
 
 
+def _cita_amparada(f: dict) -> bool:
+    """Novedad que ampara la cita (mismas condiciones del segmento «Cumplido
+    con novedad»): justificada en /NovedadesOT o con novedad del TMS que
+    auto-cumple. Anuladas/devoluciones totales no llegan al universo (sin
+    entrega evaluable)."""
+    return bool(f.get("novedad") or f.get("cumple_novedad"))
+
+
 def _resumen_citas(filas: list) -> dict:
     """Contadores del % de cumplimiento de citas del resumen de /guias:
     universo = guías ENTREGADAS con cita y fecha de entrega evaluable
     (mismas filas de la sección `citas` de /pendientes → los números de la
-    card y de la tabla SIEMPRE cuadran)."""
-    total = cumplen = no_dia = no_franja = 0
+    card y de la tabla SIEMPRE cuadran). (2026-12-30) Las amparadas por
+    novedad cuentan como CUMPLEN (veredicto crudo aparte, no suman a los
+    incumplimientos)."""
+    total = cumplen = no_dia = no_franja = amparadas = 0
     for f in filas:
         v = _veredicto_cita(f)
         if v is None or f.get("estado") != ESTADO_ENTREGADO:
             continue
         total += 1
-        if v == "cumplio":
+        if _cita_amparada(f):
+            cumplen += 1
+            amparadas += 1
+        elif v == "cumplio":
             cumplen += 1
         elif v == "no_dia":
             no_dia += 1
@@ -1638,6 +1655,7 @@ def _resumen_citas(filas: list) -> dict:
     return {
         "citas_total": total,
         "citas_cumplen": cumplen,
+        "citas_amparadas": amparadas,
         "citas_no_cumplen_dia": no_dia,
         "citas_no_cumplen_franja": no_franja,
         "citas_pct": round(cumplen / total * 100, 1) if total else None,
@@ -1662,6 +1680,10 @@ def _fila_cita(f: dict, hoy: date) -> dict:
         "franja_cita": f.get("franja_cita"),
         "hora_llegada": f.get("hora_llegada"),
         "veredicto_cita": veredicto,
+        # (2026-12-30) Novedad que AMPARA la cita: cuenta como cumplida en el %
+        # aunque el veredicto crudo (veredicto_cita) diga día/franja incumplidos
+        # — el chip de la tabla lo muestra como «Cumple con novedad».
+        "amparada_novedad": _cita_amparada(f),
         # Cumplió SIN franja u hora de llegada conocidas: juzgada SOLO por día
         # (cita agendada sin horas, o histórico previo a hora_llegada).
         "degradada": veredicto == "cumplio" and not (f.get("franja_cita") and f.get("hora_llegada")),

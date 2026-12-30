@@ -220,6 +220,22 @@ registro **− 1 hora**. Pedido desde el portal fresenius-kabi (dashboard y
    upsert la re-inserta en el informe (comportamiento esperado: volvió a
    existir en la fuente). No hay botón de restaurar (la fila vive en el espejo
    si se necesita revertir a mano).
+3. **Card 📅 «Cumplimiento de citas»: las novedades justificadas ahora
+   AMPARAN la cita** (regla del 2026-12-21 invertida a pedido del área —
+   antes la justificación solo amparaba la promesa y una justificada entregada
+   tarde contaba EN CONTRA). `_cita_amparada` (`novedad` o `cumple_novedad`,
+   mismo universo del segmento «Cumplido con novedad»): esas guías cuentan
+   como **cumplidas** en `citas_pct` aunque el veredicto crudo diga
+   día/franja incumplidos. Resumen gana **`citas_amparadas`**
+   (subconjunto informativo de `citas_cumplen`; la card muestra
+   «· N con novedad»); fila gana **`amparada_novedad`** → chip verde punteado
+   «💬 Cumple con novedad» (`.DC-chipCitaAmparada`, title con el veredicto
+   crudo), orden por veredicto las agrupa con las cumplidas y el Excel dice
+   «SÍ (con novedad)». `veredicto_cita` crudo SIN cambio (día/franja reales).
+   ⚠️ `citas_pct` cambia retroactivamente (sube). **Dep backend PRIMERO**
+   (con backend viejo la fila no trae `amparada_novedad` y el chip no sale).
+   Tests: +5 en `test_ot_pendientes.py` (ResumenCitasTests 3 +
+   FilaCitaHelperTests 2).
 
 ## 0-quater. Cambios del 2026-12-21 (tarde — card «Cumplimiento de citas» + tablas de detalle)
 
@@ -227,8 +243,11 @@ registro **− 1 hora**. Pedido desde el portal fresenius-kabi (dashboard y
    con el % medido **CON FRANJA** (mismo criterio de la marca `no_cumplio_cita`
    del ácido): universo = guías **ENTREGADAS con cita y entrega evaluable**
    (`fecha_cita_usada` + nueva fila `fecha_entrega_usada`; novedades
-   justificadas ENTRAN — amparan contra la promesa, no contra la ventana de
-   cita). Veredicto por fila (`_veredicto_cita`, en orden, excluyentes):
+   justificadas ENTRAN — **(cambio 2026-12-30)** ahora AMPARAN LA CITA:
+   cuentan como cumplidas en `citas_pct` aunque hayan entregado fuera del
+   día/franja, con contador propio `citas_amparadas` y chip «💬 Cumple con
+   novedad» en la tabla — ver §0-quin punto 3). Veredicto por fila
+   (`_veredicto_cita`, en orden, excluyentes):
    entrega **después** del día de la cita → `no_dia`; el día de la cita pero
    tras el cierre de franja (`hora_llegada` −1h, gabela 3h) → `no_franja`;
    resto (entrega **antes** de la cita también cumple; sin franja u hora se
@@ -726,6 +745,19 @@ a décimas; antes el gráfico de meta mostraba «79,0» por doble redondeo a ent
 El catálogo `causales_ot` parte de seed de 3 y se amplía con
 `POST /novedades-ot/causales` (ADMIN) o directo en Mongo — a 2026-10-30 tiene 25
 causales en MAYÚSCULAS (el matching del Excel es tolerante a mayúsculas/acentos).
+
+**(2026-12-30) Eliminación de guías del informe TMS con trazabilidad** — botón
+«🗑 Eliminar guías del TMS» (modal de 2 pestañas) para guías que **Siscore
+eliminó** pero siguen vivas en `informe_guias_tms` contando en el OT:
+`POST /novedades-ot/eliminar-guias-tms` `{guias[], motivo}` (motivo OBLIGATORIO,
+tope 500) mueve la fila en UNA transacción al espejo PG
+**`informe_guias_tms_eliminadas`** (fila completa + `eliminada_por`/
+`nombre_eliminador`/`perfil_eliminador`/`motivo_eliminacion`/
+`fecha_eliminacion`; tabla creada y sincronizada idempotente por
+`_columnas_comunes_eliminadas` — INSERT con lista de columnas EXPLÍCITA); `GET
+/novedades-ot/guias-eliminadas` alimenta la pestaña «Eliminadas» del modal.
+Bitácora `auditoria_novedades_ot` (acción `eliminacion_tms`) +
+`_limpiar_cache_guias`. **Dep backend PRIMERO.** Detalle y trampas en §0-quin.
 
 ### Citas de Entrega — cita manual que gana al OT (2026-11-09)
 

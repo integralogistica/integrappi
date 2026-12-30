@@ -813,6 +813,34 @@ class ResumenCitasTests(unittest.TestCase):
         self.assertEqual(r["citas_no_cumplen_franja"], 1)
         self.assertEqual(r["citas_pct"], 50.0)
 
+    # (2026-12-30) Novedad justificada (o TMS que auto-cumple): AMPARA la cita
+    # — cuenta como cumplida aunque entregó fuera del día/franja.
+    def test_justificada_entregada_tarde_cuenta_como_cumple(self):
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(fecha_entrega_usada="2026-12-12", novedad="reagenda cita")])
+        self.assertEqual(r["citas_total"], 1)
+        self.assertEqual(r["citas_cumplen"], 1)
+        self.assertEqual(r["citas_amparadas"], 1)
+        self.assertEqual(r["citas_no_cumplen_dia"], 0)  # el crudo no suma a incumplimientos
+        self.assertEqual(r["citas_pct"], 100.0)
+
+    def test_justificada_fuera_de_franja_cuenta_como_cumple(self):
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(no_cumplio_cita=True, cumple_novedad=True)])
+        self.assertEqual(r["citas_cumplen"], 1)
+        self.assertEqual(r["citas_amparadas"], 1)
+        self.assertEqual(r["citas_no_cumplen_franja"], 0)
+        self.assertEqual(r["citas_pct"], 100.0)
+
+    def test_justificada_que_cumple_no_doble_cuenta(self):
+        # Cumplió el día y la franja Y tiene novedad → 1 cumplida, 1 amparada
+        # (amparadas es un SUBCONJUNTO informativo de cumplen, no se suma).
+        r = indicadores_cliente._resumen_citas(
+            [_fila_cita_entregada(cumple_novedad=True)])
+        self.assertEqual(r["citas_total"], 1)
+        self.assertEqual(r["citas_cumplen"], 1)
+        self.assertEqual(r["citas_amparadas"], 1)
+
     def test_fuera_del_universo(self):
         r = indicadores_cliente._resumen_citas([
             _fila_cita_entregada(guia="1"),
@@ -858,6 +886,19 @@ class FilaCitaHelperTests(unittest.TestCase):
         self.assertFalse(r["degradada"])
         self.assertEqual(r["franja_cita"], "08:00–12:00")
         self.assertEqual(r["hora_llegada"], "10:30")
+
+    # (2026-12-30) La fila lleva la marca de amparo: el veredicto crudo viaja
+    # igual (día/franja) pero el chip y el % la cuentan como cumplida.
+    def test_amparada_marca_y_veredicto_crudo(self):
+        r = indicadores_cliente._fila_cita(
+            _fila_cita_entregada(fecha_entrega_usada="2026-12-12", novedad="siniestro"),
+            date(2026, 12, 21))
+        self.assertEqual(r["veredicto_cita"], "no_dia")  # el crudo no se maquilla
+        self.assertTrue(r["amparada_novedad"])
+
+    def test_sin_novedad_no_amparada(self):
+        r = indicadores_cliente._fila_cita(_fila_cita_entregada(), date(2026, 12, 21))
+        self.assertFalse(r["amparada_novedad"])
 
 
 if __name__ == "__main__":
