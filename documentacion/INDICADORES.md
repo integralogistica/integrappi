@@ -180,6 +180,47 @@ registro **− 1 hora**. Pedido desde el portal fresenius-kabi (dashboard y
 
 ---
 
+## 0-quin. Cambios del 2026-12-30 (segmento «Cumplido con novedad» + eliminación de guías del TMS)
+
+1. **Segmento «Con novedad» → «Cumplido con novedad»** (a pedido del área): en
+   el gráfico OT apilado ahora se llama «Cumplido con novedad», va pintado de
+   **VERDE claro #4ADE80** (distinto del #16A34A de Cumplieron) y quedó
+   **PEGADO a Cumplieron en la pila** (antes era morado #4a3aa7 y aparecía
+   después de No cumplieron). Cambio en `SEGMENTOS_OT`
+   (DashboardCliente/index.tsx): de ahí salen barras, leyenda, tooltip, zoom de
+   día, migas de estados y Excel — el renombre es automático en todos. La
+   inserción del segmento ácido pasó a `slice(0, 3)` (No cumplieron cita sigue
+   después de No cumplieron). Textos actualizados a mano: tooltips de
+   ciudad/destinatario y del modal de destinatario, detalle móvil, columna del
+   Excel «Por cliente», chips «✔ Cumplido con novedad» de la pestaña Operación
+   y los title de Anulada/Dev.Tot. «Devolución total» sigue teal (también
+   cuenta como cumplida, pero el área solo pidió los dos verdes juntos).
+   **Dep SOLO frontend.** ⚠️ Los chips de fila de las tablas
+   (`DC-guiaChipJustificada`/`DC-opChipOTJust`) siguen morados.
+2. **`/NovedadesOT` — botón «🗑 Eliminar guías del TMS»** (modal de dos
+   pestañas): para guías que **Siscore eliminó** pero siguen vivas en
+   `informe_guias_tms` contando en el OT. Pestaña **Eliminar**: una o varias
+   guías (salto de línea/coma/espacio, dedup, tope 500) + **motivo
+   obligatorio** + confirm → `POST /novedades-ot/eliminar-guias-tms`. La fila
+   **NO se borra**: se MUEVE en UNA transacción (CTE DELETE…RETURNING →
+   INSERT) a la tabla espejo **`informe_guias_tms_eliminadas`**
+   (`LIKE informe_guias_tms INCLUDING DEFAULTS` + columnas `eliminada_por`/
+   `nombre_eliminador`/`perfil_eliminador`/`motivo_eliminacion`/
+   `fecha_eliminacion`), creada y sincronizada IDEMPOTENTE por el backend
+   (`_columnas_comunes_eliminadas` replica con ALTER cualquier columna que el
+   Bot 001 agregue al informe después — el INSERT usa lista de columnas
+   EXPLÍCITA leída de `pg_attribute`, nunca `*`). Las guías que no existan se
+   reportan en `no_encontradas` (no es error). Bitácora Mongo
+   (`auditoria_novedades_ot`, acción `eliminacion_tms`) + `_limpiar_cache_guias`
+   (los % OT se mueven al toque). Pestaña **Eliminadas**: `GET
+   /novedades-ot/guias-eliminadas` (q por guía/motivo) con la trazabilidad
+   completa. Perfiles: los mismos del módulo (`PERFILES_NOVEDADES`).
+   **Dep backend PRIMERO** (con backend viejo el botón da 404).
+   ⚠️ Si Siscore VOLVIERA a reportar la guía en una re-descarga del bot, el
+   upsert la re-inserta en el informe (comportamiento esperado: volvió a
+   existir en la fuente). No hay botón de restaurar (la fila vive en el espejo
+   si se necesita revertir a mano).
+
 ## 0-quater. Cambios del 2026-12-21 (tarde — card «Cumplimiento de citas» + tablas de detalle)
 
 1. **Pestaña Operación (portal): 4ª card CLICABLE 📅 «Cumplimiento de citas»**

@@ -37,6 +37,7 @@ from bson import ObjectId
 from pymongo import UpdateOne
 
 from bd.bd_cliente import bd_cliente
+from bd.bd_postgres import _conexion
 from rutas.otros_costos import _ahora_utc, _requiere, _resolver_usuario
 
 logger = logging.getLogger(__name__)
@@ -463,6 +464,190 @@ async def importar_excel(usuario: str = Query(...), archivo: UploadFile = File(.
         "procesadas": resultados,
         "errores": [],
     }
+
+
+# ── Eliminación de guías del TMS con trazabilidad (2026-12-30) ────────────────
+#
+# A veces Siscore ELIMINA guías que ya habían llegado al informe TMS: la fila
+# queda viva en `informe_guias_tms` y sigue contando en el indicador OT. Este
+# par de endpoints permite a operación retirarlas POR GESTIÓN: la fila NO se
+# borra sin más — se MUEVE (misma transacción) a `informe_guias_tms_eliminadas`,
+# un espejo PG que conserva la fila completa + quién/cuándo/motivo, para que la
+# trazabilidad nunca se pierda.
+#
+# ⚠️ Si Siscore VOLVIERA a reportar la guía (re-descarga del Bot 001 sobre un
+# rango viejo), el upsert del bot la re-insertaría: es el comportamiento
+# esperado — la guía volvió a existir en la fuente.
+
+TABLA_INFORME = "informe_guias_tms"
+TABLA_ELIMINADAS = "informe_guias_tms_eliminadas"
+# Columnas de auditoría del espejo (van AL FINAL, después de las del informe).
+_COLUMNAS_AUDITORIA_ELIMINADAS = [
+    ("eliminada_por", "TEXT"),
+    ("nombre_eliminador", "TEXT"),
+    ("perfil_eliminador", "TEXT"),
+    ("motivo_eliminacion", "TEXT"),
+    ("fecha_eliminacion", "TIMESTAMP"),
+]
+MAX_GUIAS_ELIMINAR = 500
+
+
+def _columnas_comunes_eliminadas() -> list[str]:
+    """Garantiza el espejo `informe_guias_tms_eliminadas` (LIKE del informe +
+    columnas de auditoría, idempotente) y devuelve las columnas COMPARTIDAS con
+    `informe_guias_tms` en su orden físico — el INSERT/SELECT explícito evita
+    que un ALTER futuro del Bot 001 sobre el informe rompa el DELETE...INSERT
+    (con * implícito bastaría un desfase de columnas para fallar)."""
+    with _conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"CREATE TABLE IF NOT EXISTS {TABLA_ELIMINADAS} "
+                f"(LIKE {TABLA_INFORME} INCLUDING DEFAULTS)"
+            )
+            # Si el bot agregó columnas al informe DESPUÉS de crear el espejo,
+            # se replican acá (mismo tipo) para que el traspaso no se rompa.
+            cur.execute(
+                """
+                SELECT a.attname, format_type(a.atttypid, a.atttypmod)
+                FROM pg_attribute a
+                WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                ORDER BY a.attnum
+                """,
+                (TABLA_INFORME,),
+            )
+            columnas_informe = cur.fetchall()
+            for nombre, tipo in columnas_informe:
+                cur.execute(
+                    f"ALTER TABLE {TABLA_ELIMINADAS} ADD COLUMN IF NOT EXISTS \"{nombre}\" {tipo}"
+                )
+            for nombre, tipo in _COLUMNAS_AUDITORIA_ELIMINADAS:
+                cur.execute(
+                    f"ALTER TABLE {TABLA_ELIMINADAS} ADD COLUMN IF NOT EXISTS {nombre} {tipo}"
+                )
+        conn.commit()
+    auditoria = {n for n, _ in _COLUMNAS_AUDITORIA_ELIMINADAS}
+    return [n for n, _ in columnas_informe if n not in auditoria]
+
+
+class EliminacionGuiasIN(BaseModel):
+    guias: list[str]
+    motivo: str
+
+
+@router.post("/eliminar-guias-tms")
+async def eliminar_guias_tms(datos: EliminacionGuiasIN, usuario: str = Query(...)):
+    """Mueve UNA o VARIAS guías de `informe_guias_tms` a
+    `informe_guias_tms_eliminadas` (TODO-O-NADA por guía existente, en UNA
+    transacción): la fila completa queda en el espejo con quién la eliminó,
+    cuándo y el MOTIVO obligatorio. Las guías que no existan se reportan en
+    `no_encontradas` (no es error). También queda en la bitácora Mongo."""
+    info = _resolver_usuario(usuario)
+    _requiere(info, PERFILES_NOVEDADES, "eliminar guías del TMS")
+
+    motivo = (datos.motivo or "").strip()
+    if not motivo:
+        raise HTTPException(status_code=422, detail="El motivo de la eliminación es obligatorio.")
+    guias: list[str] = []
+    for g in datos.guias or []:
+        g = str(g or "").strip().upper()
+        if g and g not in guias:
+            guias.append(g)
+    if not guias:
+        raise HTTPException(status_code=422, detail="Envíe al menos una guía.")
+    if len(guias) > MAX_GUIAS_ELIMINAR:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Máximo {MAX_GUIAS_ELIMINAR} guías por corrida (envió {len(guias)}).",
+        )
+
+    ahora = _ahora_utc()
+
+    def _mover() -> list[dict]:
+        columnas = _columnas_comunes_eliminadas()
+        cols = ", ".join(f'"{c}"' for c in columnas)
+        with _conexion() as conn:
+            with conn.cursor() as cur:
+                # CTE: DELETE + INSERT en la MISMA transacción — si algo falla,
+                # el rollback del contextmanager devuelve las filas al informe.
+                cur.execute(
+                    f"""
+                    WITH movidas AS (
+                        DELETE FROM {TABLA_INFORME} WHERE guia = ANY(%s) RETURNING *
+                    )
+                    INSERT INTO {TABLA_ELIMINADAS} ({cols}, eliminada_por, nombre_eliminador,
+                        perfil_eliminador, motivo_eliminacion, fecha_eliminacion)
+                    SELECT {cols}, %s, %s, %s, %s, %s FROM movidas
+                    RETURNING guia
+                    """,
+                    (guias, info["usuario"], info["nombre"], info["perfil"], motivo, ahora),
+                )
+                movidas = {r[0] for r in cur.fetchall()}
+        return [{"guia": g} for g in guias if g in movidas]
+
+    eliminadas = await asyncio.to_thread(_mover)
+    no_encontradas = [g for g in guias if g not in {e["guia"] for e in eliminadas}]
+
+    # Bitácora Mongo (mismo formato del resto de acciones del módulo).
+    for e in eliminadas:
+        _auditar("eliminacion_tms", info, e["guia"], {"motivo": motivo, "tabla": TABLA_ELIMINADAS}, ahora)
+    if eliminadas:
+        _limpiar_cache_guias()
+
+    return {
+        "mensaje": (
+            f"{len(eliminadas)} guía(s) eliminada(s) del TMS y movida(s) a la tabla de "
+            f"eliminados (con trazabilidad)."
+            + (f" {len(no_encontradas)} no existían en el informe." if no_encontradas else "")
+        ),
+        "eliminadas": [e["guia"] for e in eliminadas],
+        "no_encontradas": no_encontradas,
+    }
+
+
+@router.get("/guias-eliminadas")
+async def listar_guias_eliminadas(
+    usuario: str = Query(...),
+    q: str = Query(""),
+    limite: int = Query(100, ge=1, le=500),
+):
+    """Trazabilidad de las guías eliminadas del informe TMS: la fila del espejo
+    (cliente, fechas, estado...) + quién la eliminó, cuándo y el motivo. `q`
+    busca por guía o motivo (ILIKE parcial)."""
+    info = _resolver_usuario(usuario)
+    _requiere(info, PERFILES_NOVEDADES, "ver las guías eliminadas del TMS")
+
+    where, params = "", []
+    if q.strip():
+        where = "WHERE guia ILIKE %s OR motivo_eliminacion ILIKE %s"
+        like = f"%{q.strip()}%"
+        params = [like, like]
+
+    def _consultar() -> list[dict]:
+        _columnas_comunes_eliminadas()  # idempotente: garantiza el espejo
+        with _conexion() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT guia, nombre_cliente, destinatario, ciudad_destino,
+                           fecha_emision, fecha_entrega, estado,
+                           eliminada_por, nombre_eliminador, motivo_eliminacion,
+                           fecha_eliminacion
+                    FROM {TABLA_ELIMINADAS} {where}
+                    ORDER BY fecha_eliminacion DESC, guia
+                    LIMIT %s
+                    """,
+                    (*params, limite),
+                )
+                nombres = [d[0] for d in cur.description]
+                return [dict(zip(nombres, fila)) for fila in cur.fetchall()]
+
+    filas = await asyncio.to_thread(_consultar)
+    for f in filas:
+        if isinstance(f.get("fecha_eliminacion"), datetime):
+            f["fecha_eliminacion"] = f["fecha_eliminacion"].isoformat()
+        for k in ("fecha_emision", "fecha_entrega"):
+            f[k] = str(f.get(k) or "") or None
+    return {"eliminadas": filas}
 
 
 # ── Export Excel (toda la base) ───────────────────────────────────────────────
